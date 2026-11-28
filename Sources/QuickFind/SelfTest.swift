@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 /// Exercises the real IndexStore + FSEvents pipeline against a scratch folder:
 ///   QF_CACHE_DIR=/tmp/x QuickFind --selftest /path/to/empty/scratch/dir
@@ -24,6 +24,33 @@ enum SelfTest {
         fm.createFile(atPath: root + "/rankcheck_normal.txt", contents: Data())
         Thread.sleep(forTimeInterval: 1.1)
         fm.createFile(atPath: root + "/downranked/rankcheck_down.txt", contents: Data())
+
+        // Copy Path quoting: every path must survive a round trip through the shell.
+        let tricky = ["/Users/me/plain_file-1.txt", "/Users/me/My Drive/report (final).pdf",
+                      "/Users/me/Bob's notes.md", "/tmp/a$HOME b", "/tmp/glob*?[x]", "/tmp/bang!", "/tmp/é ü",
+                      "/tmp/semi;colon&amp", "/tmp/back\\slash", "/tmp/new\nline"]
+        report(Actions.shellQuoted("/Users/me/plain_file-1.txt") == "/Users/me/plain_file-1.txt",
+               "plain path copied without quotes")
+        for t in tricky {
+            let p = Process()
+            p.executableURL = URL(fileURLWithPath: "/bin/sh")
+            p.arguments = ["-c", "printf %s " + Actions.shellQuoted(t)]
+            let pipe = Pipe()
+            p.standardOutput = pipe
+            try? p.run()
+            p.waitUntilExit()
+            let out = String(decoding: pipe.fileHandleForReading.readDataToEndOfFile(), as: UTF8.self)
+            report(out == t, "shell round trip: \(Actions.shellQuoted(t))")
+        }
+
+        // ⌘C copies the files themselves (as file URLs, with names as plain text), like Finder.
+        let pb = NSPasteboard(name: NSPasteboard.Name("QuickFindSelfTest-\(getpid())"))
+        Actions.copyFiles([SearchResult(path: "/tmp/one file.txt", isDir: false),
+                           SearchResult(path: "/Applications/Safari.app", isDir: true)], to: pb)
+        let urls = pb.readObjects(forClasses: [NSURL.self]) as? [URL] ?? []
+        report(urls.map(\.path) == ["/tmp/one file.txt", "/Applications/Safari.app"], "⌘C puts file URLs on the pasteboard")
+        report(pb.string(forType: .string) == "one file.txt\nSafari.app", "⌘C text representation is the file names")
+        pb.releaseGlobally()
 
         var config = Config.load().0
         config.roots = [root]

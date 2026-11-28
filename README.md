@@ -50,7 +50,9 @@ The default hotkey is **⌃⌥Space** (Control-Option-Space), and you can change
 | ↩ / double-click | Open |
 | ⌘↩ or ⌘R | Reveal in Finder |
 | ⌥↩ | Open Terminal in the item's folder |
-| ⌘C / ⌥⌘C | Copy path / copy folder path |
+| ⌘C | Copy the file(s), as in Finder: paste into Finder to copy them, or into text to get their names |
+| ⌥⌘C | Copy path, single-quoted when needed so it can be pasted into a shell; several paths are separated by spaces |
+| ⌥⇧⌘C | Copy the containing folder's path (quoted the same way) |
 | ⌘Y (or Space in the list) | Quick Look |
 | ⌘F | Switch between substring and fuzzy mode |
 | ⌘0 | Back to relevance order |

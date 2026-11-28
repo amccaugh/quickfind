@@ -203,7 +203,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
 
-        let hint = NSTextField(labelWithString: "↩ open   ⌘↩ reveal   ⌥↩ Terminal   ⌘C copy path   ⌘Y preview   ⌘F mode   ⌘0 relevance")
+        let hint = NSTextField(labelWithString: "↩ open   ⌘↩ reveal   ⌥↩ Terminal   ⌘C copy   ⌥⌘C copy path   ⌘Y preview   ⌘F mode")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         hint.alignment = .right
@@ -382,11 +382,13 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         let mods = event.modifierFlags.intersection([.command, .option, .control, .shift])
         let key = event.charactersIgnoringModifiers?.lowercased() ?? ""
         switch (mods, key) {
+        // Same shortcuts as Finder: ⌘C copies the files, ⌥⌘C copies the path.
         case ([.command], "c"):
-            // Copy selected text if there is any, otherwise the selected results' paths.
+            // Copy selected text in the search field if there is any, otherwise the files.
             if let editor = window?.firstResponder as? NSTextView, editor.selectedRange().length > 0 { return false }
-            copySelected(folders: false)
-        case ([.command, .option], "c"): copySelected(folders: true)
+            copyFiles()
+        case ([.command, .option], "c"): copyPaths(folders: false)
+        case ([.command, .option, .shift], "c"): copyPaths(folders: true)
         case ([.command], "\r"): perform(Actions.reveal, hideAfter: false)
         case ([.option], "\r"): perform(Actions.openTerminal, hideAfter: false)
         case ([.command], "o"): perform(Actions.open, hideAfter: false)
@@ -438,11 +440,20 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         sel.prefix(20).forEach(action)
     }
 
-    private func copySelected(folders: Bool) {
+    private func copyFiles() {
         let sel = selectedResults
         guard !sel.isEmpty else { return }
-        Actions.copy(sel.map { folders ? $0.folder : $0.path }.joined(separator: "\n"))
-        flash(sel.count == 1 ? "Copied \(folders ? "folder " : "")path" : "Copied \(sel.count) paths")
+        Actions.copyFiles(sel)
+        flash(sel.count == 1 ? "Copied “\(sel[0].name)”" : "Copied \(sel.count) items")
+    }
+
+    private func copyPaths(folders: Bool) {
+        let sel = selectedResults
+        guard !sel.isEmpty else { return }
+        var paths = sel.map { folders ? $0.folder : $0.path }
+        if folders { paths = paths.reduce(into: []) { if !$0.contains($1) { $0.append($1) } } }
+        Actions.copyPaths(paths)
+        flash(paths.count == 1 ? "Copied \(folders ? "folder " : "")path" : "Copied \(paths.count) \(folders ? "folder " : "")paths")
     }
 
     @objc private func doubleClicked() {
@@ -463,8 +474,9 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         item("Open Terminal Here", #selector(menuTerminal), "\r", [.option])
         item("Quick Look", #selector(menuQuickLook), "y", [.command])
         m.addItem(.separator())
-        item("Copy Path", #selector(menuCopyPath), "c", [.command])
-        item("Copy Folder Path", #selector(menuCopyFolder), "c", [.command, .option])
+        item("Copy", #selector(menuCopyFiles), "c", [.command])
+        item("Copy Path", #selector(menuCopyPath), "c", [.command, .option])
+        item("Copy Folder Path", #selector(menuCopyFolder), "c", [.command, .option, .shift])
         item("Copy Name", #selector(menuCopyName))
         return m
     }
@@ -473,8 +485,9 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
     @objc private func menuReveal() { perform(Actions.reveal, hideAfter: false) }
     @objc private func menuTerminal() { perform(Actions.openTerminal, hideAfter: false) }
     @objc private func menuQuickLook() { toggleQuickLook() }
-    @objc private func menuCopyPath() { copySelected(folders: false) }
-    @objc private func menuCopyFolder() { copySelected(folders: true) }
+    @objc private func menuCopyFiles() { copyFiles() }
+    @objc private func menuCopyPath() { copyPaths(folders: false) }
+    @objc private func menuCopyFolder() { copyPaths(folders: true) }
     @objc private func menuCopyName() {
         let sel = selectedResults
         guard !sel.isEmpty else { return }
