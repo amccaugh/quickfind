@@ -2,6 +2,8 @@
 
 **Instant filename search for macOS, inspired by [Everything](https://www.voidtools.com/) on Windows.**
 
+<img width="932" height="503" alt="image" src="https://github.com/user-attachments/assets/13724d04-b42e-4c29-93ec-f319dce568bf" />
+
 Press a hotkey, start typing part of a file name, and matching files from your whole home folder appear as you type, typically in under 10 ms even with over a million files indexed. Open a file, reveal it in Finder, copy its path, Quick Look it, or drag it into another app, all from the keyboard.
 
 With nothing typed, QuickFind shows your **most recently modified files**, so whatever you were just working on is always one hotkey away.
