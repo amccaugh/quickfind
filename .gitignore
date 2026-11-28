@@ -1,0 +1,14 @@
+# Build output
+.build/
+QuickFind.app/
+*.o
+*.swiftmodule
+
+# Xcode / SwiftPM
+.swiftpm/
+DerivedData/
+*.xcodeproj/
+xcuserdata/
+
+# macOS
+.DS_Store

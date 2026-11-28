@@ -1,0 +1,243 @@
+import Foundation
+
+/// Exercises the real IndexStore + FSEvents pipeline against a scratch folder:
+///   QF_CACHE_DIR=/tmp/x QuickFind --selftest /path/to/empty/scratch/dir
+enum SelfTest {
+    static var failures = 0
+
+    static func run(dir: String) -> Never {
+        let fm = FileManager.default
+        try? fm.createDirectory(atPath: dir, withIntermediateDirectories: true)
+        let root: String = { let r = realpath(dir, nil)!; defer { free(r) }; return String(cString: r) }()
+        try? fm.createDirectory(atPath: root + "/initial/deep", withIntermediateDirectories: true)
+        fm.createFile(atPath: root + "/initial/deep/alpha_report.pdf", contents: Data())
+        fm.createFile(atPath: root + "/initial/beta.txt", contents: Data())
+        fm.createFile(atPath: root + "/initial/.git", contents: Data())   // excluded by default config
+        // Explicit exclusions
+        try? fm.createDirectory(atPath: root + "/skipme", withIntermediateDirectories: true)
+        fm.createFile(atPath: root + "/skipme/hidden_by_folder.txt", contents: Data())
+        fm.createFile(atPath: root + "/initial/scratch.tmpx", contents: Data())
+        // Downranking: an older normal file and a newer one inside a downranked folder
+        try? fm.createDirectory(atPath: root + "/downranked", withIntermediateDirectories: true)
+        try? fm.createDirectory(atPath: root + "/Thing.app/Contents", withIntermediateDirectories: true)
+        fm.createFile(atPath: root + "/Thing.app/Contents/inner_app_file", contents: Data())
+        fm.createFile(atPath: root + "/rankcheck_normal.txt", contents: Data())
+        Thread.sleep(forTimeInterval: 1.1)
+        fm.createFile(atPath: root + "/downranked/rankcheck_down.txt", contents: Data())
+
+        var config = Config.load().0
+        config.roots = [root]
+        config.hideDownrankedWhenEmpty = false
+        config.excludedFolders = [root + "/skipme"]
+        config.excludedNames += ["*.tmpx"]
+        // Replace the defaults (which downrank /private, where the scratch folder lives).
+        config.downrankedFolders = [root + "/downranked"]
+        config.downrankedNames = ["*.app/"]
+        config.downrankInDateSizeSorts = true
+        let store = IndexStore(config: config)
+        store.start()
+        waitUntil("initial crawl") { !store.status.indexing && store.status.count > 0 }
+        expect("alpha report", contains: "alpha_report.pdf", store)
+        expect("ext:txt", contains: "beta.txt", store)
+        expect("initial/ deep", contains: "deep", store)
+        expect(".git", lacks: ".git", store)
+        expect("!alpha report", lacks: "alpha_report.pdf", store)
+        expect("hidden_by_folder", lacks: "hidden_by_folder.txt", store)
+        expect("scratch", lacks: "scratch.tmpx", store)
+
+        // Downranking: the newer file in a downranked folder is listed after the normal one…
+        firstIs("rankcheck", sort: .modified(ascending: false), "rankcheck_normal.txt", store,
+                "date sort lists downranked files after normal ones")
+        let thing = results("Thing.app", store).first { $0.path.hasSuffix("/Thing.app") }
+        report(thing?.downranked == false, "\"*.app/\" does not downrank the app bundle itself")
+        let inner = results("inner_app_file", store).first
+        report(inner?.downranked == true, "\"*.app/\" downranks what is inside the bundle")
+        // …unless that option is off (pure date order), applied live without a rescan…
+        var pure = config
+        pure.downrankInDateSizeSorts = false
+        store.updateSettings(pure)
+        firstIs("rankcheck", sort: .modified(ascending: false), "rankcheck_down.txt", store,
+                "with the option off, date sort is strictly by date")
+        // …or the folder is no longer downranked (flags recomputed live).
+        var noRule = config
+        noRule.downrankedFolders = []
+        store.updateSettings(noRule)
+        firstIs("rankcheck", sort: .modified(ascending: false), "rankcheck_down.txt", store,
+                "removing the downranked folder re-ranks without a rescan")
+        report(results("rankcheck_down", store).first?.downranked == false, "flag cleared after rule removed")
+        report(!store.status.indexing, "ranking changes did not trigger a rescan")
+        store.updateSettings(config)
+
+        // Fuzzy mode reads the cache file, which is saved right after the initial crawl.
+        if config.resolvedFzf != nil {
+            waitUntil("cache file") { IndexCache.isAvailable }
+            spin(0.5)
+            expect("alprep", contains: "alpha_report.pdf", store, fuzzy: true)
+        }
+
+        // Empty query lists recently modified files; editing a file moves it to the top.
+        spin(1.1)
+        let before = search("", store).first ?? ""
+        report(!before.hasSuffix("/alpha_report.pdf"), "before edit, alpha_report.pdf is not the newest")
+        try? Data("edited".utf8).write(to: URL(fileURLWithPath: root + "/initial/deep/alpha_report.pdf"))
+        eventuallyFirst("", sort: .relevance, is: "alpha_report.pdf", store)
+        // Size sort covers the whole match set.
+        try? Data(count: 300_000).write(to: URL(fileURLWithPath: root + "/initial/big_blob.bin"))
+        eventuallyFirst("", sort: .size(ascending: false), is: "big_blob.bin", store)
+
+        // Live: a new file inside an excluded folder stays out of the index.
+        fm.createFile(atPath: root + "/skipme/live_excluded.txt", contents: Data())
+        fm.createFile(atPath: root + "/live_marker_after_exclusion.txt", contents: Data())
+        eventually("live_marker_after_exclusion", contains: "live_marker_after_exclusion.txt", store)
+        expect("live_excluded", lacks: "live_excluded.txt", store)
+
+        // Live create
+        fm.createFile(atPath: root + "/gamma_live.md", contents: Data())
+        eventually("gamma_live", contains: "gamma_live.md", store)
+
+        // Folder moved in from outside the root, with contents
+        let outside = root + "_outside"
+        try? fm.removeItem(atPath: outside)
+        try? fm.createDirectory(atPath: outside + "/sub", withIntermediateDirectories: true)
+        fm.createFile(atPath: outside + "/sub/delta_inside.c", contents: Data())
+        try? fm.moveItem(atPath: outside, toPath: root + "/moved_in")
+        eventually("delta_inside", contains: "moved_in/sub/delta_inside.c", store)
+
+        // Rename a folder: children follow
+        try? fm.moveItem(atPath: root + "/initial", toPath: root + "/renamed")
+        eventually("alpha_report", contains: "renamed/deep/alpha_report.pdf", store)
+        eventually("alpha_report", lacks: "initial/deep/alpha_report.pdf", store)
+
+        // Delete
+        try? fm.removeItem(atPath: root + "/gamma_live.md")
+        eventually("gamma_live", lacks: "gamma_live.md", store)
+        try? fm.removeItem(atPath: root + "/moved_in")
+        eventually("delta_inside", lacks: "delta_inside.c", store)
+
+
+        // Newly created folder with files: contents arrive as their own events (no crawl).
+        try? fm.createDirectory(atPath: root + "/fresh/inner", withIntermediateDirectories: true)
+        fm.createFile(atPath: root + "/fresh/inner/zeta_new.rs", contents: Data())
+        eventually("zeta_new", contains: "fresh/inner/zeta_new.rs", store)
+
+        // Changes made while the app is not running are replayed from FSEvents history on
+        // the next launch, without a full re-crawl.
+        store.flush()
+        store.stop()
+        spin(1.5)
+        fm.createFile(atPath: root + "/epsilon_offline.txt", contents: Data())
+        try? fm.removeItem(atPath: root + "/fresh/inner/zeta_new.rs")
+        spin(1.5)
+        let store2 = IndexStore(config: config)
+        store2.start()
+        spin(0.5)
+        report(!store2.status.indexing, "relaunch does not trigger a full rescan")
+        eventually("epsilon_offline", contains: "epsilon_offline.txt", store2)
+        eventually("zeta_new", lacks: "zeta_new.rs", store2)
+        expect("alpha report", contains: "renamed/deep/alpha_report.pdf", store2)
+
+        store2.stop()
+
+        // .gitignore: its rules are ignored by default (git-ignored files stay searchable) and
+        // obeyed when respectGitignore is on. The .gitignore file itself is indexed either way.
+        try? fm.createDirectory(atPath: root + "/repo/.git", withIntermediateDirectories: true)
+        try? Data("secret.env\n".utf8).write(to: URL(fileURLWithPath: root + "/repo/.gitignore"))
+        fm.createFile(atPath: root + "/repo/secret.env", contents: Data())
+        for respect in [false, true] {
+            var g = config
+            g.respectGitignore = respect
+            let s = IndexStore(config: g)
+            s.start()
+            waitUntil("gitignore crawl") { !s.status.indexing && s.status.count > 0 }
+            spin(0.3)
+            let label = respect ? "respectGitignore on" : "respectGitignore off"
+            if respect {
+                expect("secret.env", lacks: "secret.env", s)
+            } else {
+                eventually("secret.env", contains: "repo/secret.env", s)   // replayed from FSEvents history
+            }
+            eventually(".gitignore", contains: "repo/.gitignore", s)
+            print("      (\(label))")
+            s.stop()
+        }
+
+        try? fm.removeItem(atPath: root)
+        print(failures == 0 ? "\nALL PASSED" : "\n\(failures) FAILED")
+        exit(failures == 0 ? 0 : 1)
+    }
+
+    static func spin(_ seconds: Double) { RunLoop.main.run(until: Date().addingTimeInterval(seconds)) }
+
+    static func waitUntil(_ what: String, timeout: Double = 30, _ cond: () -> Bool) {
+        let end = Date().addingTimeInterval(timeout)
+        while !cond() && Date() < end { spin(0.05) }
+        if !cond() { print("FAIL timeout waiting for \(what)"); failures += 1 }
+    }
+
+    static func search(_ q: String, _ store: IndexStore, fuzzy: Bool = false, sort: SortMode = .relevance) -> [String] {
+        var out: [String]?
+        store.search(q, fuzzy: fuzzy, sort: sort) { out = $0.results.map(\.path) }
+        let end = Date().addingTimeInterval(10)
+        while out == nil && Date() < end { spin(0.02) }
+        return out ?? []
+    }
+
+    static func check(_ q: String, _ needle: String, _ want: Bool, _ store: IndexStore, fuzzy: Bool) -> Bool {
+        search(q, store, fuzzy: fuzzy).contains { $0.hasSuffix("/" + needle) || $0.hasSuffix(needle) } == want
+    }
+
+    static func expect(_ q: String, contains needle: String, _ store: IndexStore, fuzzy: Bool = false) {
+        report(check(q, needle, true, store, fuzzy: fuzzy), "\(fuzzy ? "fuzzy " : "")'\(q)' contains \(needle)")
+    }
+
+    static func expect(_ q: String, lacks needle: String, _ store: IndexStore) {
+        report(check(q, needle, false, store, fuzzy: false), "'\(q)' lacks \(needle)")
+    }
+
+    static func eventually(_ q: String, contains needle: String, _ store: IndexStore) {
+        let t0 = Date()
+        var ok = false
+        while !ok && Date().timeIntervalSince(t0) < 10 { ok = check(q, needle, true, store, fuzzy: false); if !ok { spin(0.1) } }
+        report(ok, String(format: "live: '%@' contains %@ (%.1fs)", q, needle, Date().timeIntervalSince(t0)))
+    }
+
+    static func eventually(_ q: String, lacks needle: String, _ store: IndexStore) {
+        let t0 = Date()
+        var ok = false
+        while !ok && Date().timeIntervalSince(t0) < 10 { ok = check(q, needle, false, store, fuzzy: false); if !ok { spin(0.1) } }
+        report(ok, String(format: "live: '%@' lacks %@ (%.1fs)", q, needle, Date().timeIntervalSince(t0)))
+    }
+
+    static func eventuallyFirst(_ q: String, sort: SortMode, is name: String, _ store: IndexStore) {
+        let t0 = Date()
+        var ok = false
+        while !ok && Date().timeIntervalSince(t0) < 10 {
+            ok = search(q, store, sort: sort).first?.hasSuffix("/" + name) == true
+            if !ok { spin(0.1) }
+        }
+        report(ok, String(format: "'%@' %@ → first is %@ (%.1fs)", q, "\(sort)", name, Date().timeIntervalSince(t0)))
+    }
+
+    static func results(_ q: String, _ store: IndexStore, sort: SortMode = .relevance) -> [SearchResult] {
+        var out: [SearchResult]?
+        store.search(q, fuzzy: false, sort: sort) { out = $0.results }
+        let end = Date().addingTimeInterval(10)
+        while out == nil && Date() < end { spin(0.02) }
+        return out ?? []
+    }
+
+    static func firstIs(_ q: String, sort: SortMode, _ name: String, _ store: IndexStore, _ msg: String) {
+        let t0 = Date()
+        var ok = false
+        while !ok && Date().timeIntervalSince(t0) < 5 {
+            ok = results(q, store, sort: sort).first?.path.hasSuffix("/" + name) == true
+            if !ok { spin(0.1) }
+        }
+        report(ok, msg)
+    }
+
+    static func report(_ ok: Bool, _ msg: String) {
+        print("\(ok ? "PASS" : "FAIL")  \(msg)")
+        if !ok { failures += 1 }
+    }
+}
