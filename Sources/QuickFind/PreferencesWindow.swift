@@ -32,7 +32,7 @@ final class PreferencesModel: ObservableObject {
     /// Applies (and saves) a full config; the app rebuilds the index if indexing settings changed.
     var onApply: ((Config) -> Void)?
     var onRescanNow: (() -> Void)?
-    var onRescanCloud: ((Bool) -> Void)?
+    var onRescanCloud: (() -> Void)?
     @Published var cloudNextRun: Date?
     var onHotkeyRecording: ((Bool) -> Void)?
 
@@ -303,13 +303,15 @@ private struct GeneralTab: View {
             }
             Section {
                 HStack {
-                    Text("On battery, apply file changes every")
+                    Text("Pick up file changes every")
                     TextField("", value: $model.config.batteryUpdateSeconds, formatter: Self.intFormatter).frame(width: 44)
                     Stepper("", value: $model.config.batteryUpdateSeconds, in: 1...120).labelsHidden()
-                    Text("seconds")
+                    Text("seconds when on battery and QuickFind isn’t in use")
                 }
-                Text("Batching changes means fewer wakeups on battery. On power, changes are applied every second.")
-                    .font(.caption).foregroundColor(.secondary)
+                Text("QuickFind only reads your files; it never changes them. This sets how quickly it notices "
+                     + "changes made by other apps. While the search window is in use, changes are picked up right away; "
+                     + "on power, within a second.")
+                    .font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
                 HStack {
                     Text("Maximum results shown:")
                     TextField("", value: $model.config.maxResults, formatter: Self.intFormatter)
@@ -543,33 +545,40 @@ private struct CloudSection: View {
                 placeholder: "~/Library/CloudStorage",
                 items: $model.config.cloudFolders, pickFolders: true)
             HStack {
-                Picker("Rescan:", selection: $model.config.cloudRescanMode) {
-                    Text("Every few hours").tag("interval")
-                    Text("Daily at a set time").tag("daily")
+                Text("Rescan cloud folders:")
+                Picker("", selection: $model.config.cloudRescanMode) {
+                    Text("Every").tag("interval")
+                    Text("Daily at").tag("daily")
                     Text("Only when I click Rescan").tag("manual")
                 }
-                .frame(width: 280)
+                .labelsHidden()
+                .fixedSize()
                 if model.config.cloudRescanMode == "interval" {
-                    Stepper("every \(model.config.cloudRescanHours) hour\(model.config.cloudRescanHours == 1 ? "" : "s")",
-                            value: $model.config.cloudRescanHours, in: 1...48)
+                    TextField("", value: $model.config.cloudRescanHours, formatter: Self.hoursFormatter)
+                        .frame(width: 36)
+                    Stepper("", value: $model.config.cloudRescanHours, in: 1...48).labelsHidden()
+                    Text(model.config.cloudRescanHours == 1 ? "hour" : "hours")
                 } else if model.config.cloudRescanMode == "daily" {
-                    DatePicker("at", selection: timeBinding, displayedComponents: .hourAndMinute)
-                        .frame(width: 140)
+                    DatePicker("", selection: timeBinding, displayedComponents: .hourAndMinute)
+                        .labelsHidden()
+                        .fixedSize()
                 }
             }
             Toggle("Only rescan when connected to power", isOn: $model.config.cloudRescanOnlyOnPower)
-            Toggle("Deep scan weekly: fetch folder listings that aren’t on this Mac (never file contents; on power only)",
+            Toggle("Also fetch folder listings that aren’t on this Mac (never file contents)",
                    isOn: $model.config.cloudDeepScan)
+            Text("Makes every cloud folder searchable. Each rescan may then briefly use the network and some CPU.")
+                .font(.caption).foregroundColor(.secondary)
             Text(statusLine).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
-            HStack {
-                Button("Rescan Cloud Folders Now") { model.onRescanCloud?(false) }
-                Button("Deep Scan Now") { model.onRescanCloud?(true) }
-                    .help("Fetches missing folder listings from the cloud (never file contents). Can take a while.")
-            }
-            .controlSize(.small)
+            Button("Rescan Cloud Folders Now") { model.onRescanCloud?() }
+                .controlSize(.small)
             .disabled(model.status.cloudScanning || model.applied.cloudFolders.isEmpty)
         }
     }
+
+    static let hoursFormatter: NumberFormatter = {
+        let f = NumberFormatter(); f.minimum = 1; f.maximum = 48; f.allowsFloats = false; return f
+    }()
 
     private var timeBinding: Binding<Date> {
         Binding(get: {
@@ -598,7 +607,9 @@ private struct CloudSection: View {
             parts.append("next ≈ " + f.string(from: next))
         }
         if s.cloudSkipped > 0 {
-            parts.append("\(s.cloudSkipped) folders not available offline (use Deep Scan to include them)")
+            parts.append(model.config.cloudDeepScan
+                ? "\(s.cloudSkipped) folders not available offline (fetched at the next rescan)"
+                : "\(s.cloudSkipped) folders not available offline (turn on “Also fetch folder listings” to include them)")
         }
         return parts.joined(separator: " · ")
     }

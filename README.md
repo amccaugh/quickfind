@@ -14,7 +14,7 @@ With nothing typed, QuickFind shows your **most recently modified files**, so wh
 - 🔍 **Two match modes:** Everything-style substring matching (default), or fuzzy matching powered by [fzf](https://github.com/junegunn/fzf).
 - 🗂 **Sorting:** by relevance, or by **date modified** or **size** across *all* matches, not just the first page.
 - ⚙️ **Visible rules:** a Preferences window lists exactly which folders are scanned, excluded and ranked lower. Nothing is filtered or reordered behind your back.
-- 🪶 **Lightweight:** a menu-bar app with no Dock icon. About 160–230 MB of RAM for 1.3M files, and essentially no CPU when idle. On battery, file changes are batched to save power.
+- 🪶 **Lightweight:** a menu-bar app with no Dock icon. About 160–230 MB of RAM for 1.3M files, and essentially no CPU when idle. On battery, QuickFind checks for file changes less often while you aren't using it. Whenever the search window is in use, results are current.
 
 ## Requirements
 
@@ -112,7 +112,7 @@ The defaults are `~/Library/CloudStorage` (Google Drive, Dropbox, OneDrive…) a
 - **Never downloads anything.** QuickFind runs with macOS's "don't materialize dataless files" I/O policy, so its own file-system calls can't trigger a download. Its crawler only reads folder listings that are already on this Mac. A folder whose contents have never been fetched is listed, but not looked inside. Preferences shows how many such folders there are.
 - **Watched live** between rescans, like everything else.
 - **Rescan schedule:** every *N* hours (default 6), daily at a set time, or only when you click **Rescan Cloud Folders Now**. By default, rescans run only when the Mac is on power. Interval rescans use macOS's background-activity scheduler, which picks moments when the Mac is idle. A daily rescan missed while the Mac was asleep runs after it wakes.
-- **Deep scan** (optional, weekly, on power only): fetches the folder listings that aren't on this Mac, at a limited rate. It never fetches file contents. There's also a **Deep Scan Now** button.
+- **Also fetch folder listings that aren't on this Mac** (optional, off by default): every rescan, scheduled or manual, also fetches missing folder listings at a limited rate, so every cloud folder becomes searchable. It never fetches file contents.
 
 On a Google Drive with about 150,000 items, a cloud rescan takes a few seconds, and `fileproviderd` uses essentially no CPU during it.
 
@@ -136,7 +136,7 @@ When the empty-search list hides anything, the status line says so.
 ### General
 
 The General tab has:
-- how often file changes are applied on battery (default every 10 seconds; on power, every second)
+- how often QuickFind picks up file changes on battery while it isn't in use (default every 10 seconds). QuickFind only reads files and never changes them. While the search window is in use, changes are picked up right away; on power, within a second
 - the hotkey recorder
 - the maximum number of results shown (default 1000)
 - **Open QuickFind at login** (a standard macOS login item)
@@ -159,7 +159,10 @@ The General tab has:
 - **Cloud folders:** a native crawler (`opendir`/`readdir`/`lstat`) runs under the process-wide `IOPOL_MATERIALIZE_DATALESS_FILES_OFF` policy. It skips folders flagged `SF_DATALESS`, and its disk I/O is throttled at background priority.
 - **Battery:**
   - The search window only refreshes its results while it's focused.
-  - On battery, FSEvents batches changes every 10 s.
+  - FSEvents batching depends on use:
+    - while the window is in use, 0.2 s, and focusing the window delivers any held-back changes immediately
+    - in the background on power, 1 s
+    - in the background on battery, 10 s
   - The cache is written at most every 2 min (10 min on battery) while files keep changing.
 - **Cache:** the index is saved to `~/Library/Caches/QuickFind/` together with the last processed FSEvents ID.
   - On launch the cache loads in about a second.

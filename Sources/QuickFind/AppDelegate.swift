@@ -124,7 +124,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func rescan() { store.rescan() }
 
-    @objc private func rescanCloud() { scheduler.runNow(deep: false) }
+    @objc private func rescanCloud() { scheduler.runNow() }
 
     private func updatePrefsSchedule() {
         prefs?.model.cloudNextRun = scheduler.nextRun
@@ -135,7 +135,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let model = PreferencesModel(config: config)
             model.onApply = { [weak self] c in self?.apply(c) }
             model.onRescanNow = { [weak self] in self?.store.rescan() }
-            model.onRescanCloud = { [weak self] deep in self?.scheduler.runNow(deep: deep) }
+            model.onRescanCloud = { [weak self] in self?.scheduler.runNow() }
             model.onHotkeyRecording = { [weak self] recording in
                 // Don't let the current hotkey fire while the user records a new one.
                 guard let self else { return }

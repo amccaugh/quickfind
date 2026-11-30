@@ -270,8 +270,16 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         DispatchQueue.main.asyncAfter(deadline: .now() + (fuzzy ? 0.12 : 0.03), execute: work)
     }
 
+    /// In use: pick up file changes immediately (including ones held back while in the
+    /// background) and refresh the results.
     func windowDidBecomeKey(_ notification: Notification) {
-        if resultsStale { resultsStale = false; runSearch() }
+        store.setInteractive(true)
+        resultsStale = false
+        runSearch()
+    }
+
+    func windowDidResignKey(_ notification: Notification) {
+        store.setInteractive(false)
     }
 
     private func runSearch() {

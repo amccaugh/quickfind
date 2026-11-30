@@ -34,7 +34,7 @@ struct Config: Codable, Equatable {
     /// "HH:MM", used in daily mode
     var cloudRescanTime: String = "03:00"
     var cloudRescanOnlyOnPower: Bool = true
-    /// Weekly, on power only: fetch folder listings that aren't on this Mac (never file contents).
+    /// Every cloud rescan also fetches folder listings that aren't on this Mac (never file contents).
     var cloudDeepScan: Bool = false
     /// Downranked *folders* (e.g. ~/Library) don't apply inside cloud folders.
     var cloudIgnoresDownrankedFolders: Bool = true

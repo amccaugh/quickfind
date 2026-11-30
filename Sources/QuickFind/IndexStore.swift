@@ -32,6 +32,7 @@ final class IndexStore {
     /// Current settings, including live ranking changes.
     var settings: Config { liveConfig }
     private let excluder: ExcludeMatcher
+    private let watcherExclusions: [String]
     private let queue = DispatchQueue(label: "quickfind.index", qos: .userInitiated)
     private var index: FileIndex
     private var watcher: FSWatcher?
@@ -47,7 +48,12 @@ final class IndexStore {
     private var changesDuringCloudScan: [FSWatcher.Change] = []
     private let cloudQueue = DispatchQueue(label: "quickfind.cloud", qos: .background)
     private let cloudFolders: [String]
+    // Resolved once: these properties touch the disk (realpath), so not per event.
+    private let localRoots: [String]
+    private let allRoots: [String]
     private var watcherLatency = 1.0
+    private var onBattery = false
+    private var interactive = false
     private var saveInterval: Double = 120   // at most one cache write per interval while changes keep coming
     private var pendingCrawls = Set<String>()
     private let crawlQueue = DispatchQueue(label: "quickfind.crawl", qos: .utility)
@@ -70,8 +76,11 @@ final class IndexStore {
         self.config = config
         self.live = config
         self.excluder = ExcludeMatcher(config: config)
+        self.watcherExclusions = excluder.watcherExclusions
         self.cloudFolders = config.expandedCloudFolders
-        self.index = FileIndex(roots: config.allRoots, downrank: DownrankRules(config: config))
+        self.localRoots = config.expandedRoots
+        self.allRoots = config.allRoots
+        self.index = FileIndex(roots: allRoots, downrank: DownrankRules(config: config))
     }
 
     func start() {
@@ -106,24 +115,46 @@ final class IndexStore {
     /// Call on `queue`.
     private func startWatcher(since: FSEventStreamEventId?) {
         watcher?.stop()
-        watcher = FSWatcher(roots: config.allRoots, since: since, exclusions: excluder.watcherExclusions,
+        watcher = FSWatcher(roots: allRoots, since: since, exclusions: watcherExclusions,
                             latency: watcherLatency) { [weak self] batch in
             self?.queue.async { self?.handle(batch) }
         }
     }
 
-    /// On battery, batch file-system changes further apart and write the cache less often.
+    /// On battery, pick up file-system changes in batches further apart (unless the window
+    /// is in use) and write the cache less often.
     func setOnBattery(_ onBattery: Bool) {
         queue.async {
-            let latency = onBattery ? Double(max(1, self.liveConfig.batteryUpdateSeconds)) : 1.0
+            self.onBattery = onBattery
             self.saveInterval = onBattery ? 600 : 120
-            guard latency != self.watcherLatency, !self.stopped else { return }
-            self.watcherLatency = latency
-            // Restart from the last processed event, so nothing is missed.
-            if self.watcher != nil { self.startWatcher(since: self.lastEventId > 0 ? self.lastEventId : nil) }
-            log.notice("File-change batching: every \(latency, format: .fixed(precision: 0))s")
+            self.applyLatency()
         }
     }
+
+    /// While the search window is in use, changes are picked up almost immediately, on battery
+    /// too. Becoming interactive first delivers anything FSEvents is holding back, so a search
+    /// started right after this already sees it. Main thread.
+    func setInteractive(_ on: Bool) {
+        if on { queue.sync { watcher?.flush() } }   // queues the pending changes ahead of any search
+        queue.async {
+            self.interactive = on
+            self.applyLatency()
+        }
+    }
+
+    /// How long FSEvents may batch changes: 0.2 s while in use, 1 s in the background on power,
+    /// `batteryUpdateSeconds` in the background on battery. Call on `queue`.
+    private func applyLatency() {
+        let latency = interactive ? 0.2 : (onBattery ? Double(max(1, liveConfig.batteryUpdateSeconds)) : 1.0)
+        guard latency != watcherLatency, !stopped else { return }
+        watcherLatency = latency
+        // Restart from the last processed event, so nothing is missed.
+        if watcher != nil { startWatcher(since: lastEventId > 0 ? lastEventId : nil) }
+        log.notice("Picking up file changes every \(latency, format: .fixed(precision: 1))s")
+    }
+
+    /// For tests: the current FSEvents batching interval.
+    var currentLatency: Double { queue.sync { watcherLatency } }
 
     func stop() {
         queue.sync {
@@ -241,9 +272,9 @@ final class IndexStore {
         if cloudFolders.contains(path) {
             // Lost events at a cloud folder: re-crawl just the cloud folders (no downloads).
             if c.rescanSubtree { rescanCloud(deep: false) }
-            if !config.expandedRoots.contains(where: { Config.isUnder(path, $0) }) { return false }
+            if !localRoots.contains(where: { Config.isUnder(path, $0) }) { return false }
         }
-        if config.expandedRoots.contains(path) {
+        if localRoots.contains(path) {
             if c.rescanSubtree { rescan() }
             return false
         }

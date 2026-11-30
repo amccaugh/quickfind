@@ -37,7 +37,7 @@ final class PowerMonitor {
 ///   and not short on power (and can ask a running scan to stop);
 /// - "daily": a wall-clock timer at HH:MM that also fires after wake if the Mac was asleep;
 /// - "manual": nothing scheduled.
-/// Weekly deep scans (fetching missing folder listings) always require power.
+/// If `cloudDeepScan` is on, every rescan also fetches folder listings that aren't on this Mac.
 final class RescanScheduler {
     typealias Run = (_ deep: Bool, _ shouldStop: @escaping () -> Bool, _ done: @escaping (Bool) -> Void) -> Void
 
@@ -45,14 +45,11 @@ final class RescanScheduler {
     private let lastScan: () -> Date?
     private var config = Config.defaults
     private var intervalActivity: NSBackgroundActivityScheduler?
-    private var deepActivity: NSBackgroundActivityScheduler?
     private var catchUp: DispatchWorkItem?
     private var dailyTimer: DispatchSourceTimer?
     private var waitingForPower = false
     private(set) var nextRun: Date?
 
-    static let deepInterval: TimeInterval = 7 * 24 * 3600
-    private static let lastDeepKey = "lastDeepCloudScan"
 
     /// `run` performs a scan; `lastScan` returns when the cloud folders were last scanned.
     init(run: @escaping Run, lastScan: @escaping () -> Date?) {
@@ -62,7 +59,7 @@ final class RescanScheduler {
             guard let self, !onBattery, self.waitingForPower else { return }
             self.waitingForPower = false
             log.notice("Power connected: running the postponed cloud scan")
-            self.runNow(deep: false)
+            self.runNow()
         }
     }
 
@@ -70,7 +67,6 @@ final class RescanScheduler {
     func configure(_ config: Config) {
         self.config = config
         intervalActivity?.invalidate(); intervalActivity = nil
-        deepActivity?.invalidate(); deepActivity = nil
         dailyTimer?.cancel(); dailyTimer = nil
         catchUp?.cancel(); catchUp = nil
         waitingForPower = false
@@ -91,53 +87,33 @@ final class RescanScheduler {
             a.qualityOfService = .background
             a.schedule { [weak self, weak a] completion in
                 guard let self, let a else { completion(.finished); return }
-                DispatchQueue.main.async { self.activityFired(deep: false, activity: a, completion: completion) }
+                DispatchQueue.main.async { self.activityFired(activity: a, completion: completion) }
             }
             intervalActivity = a
             nextRun = (lastScan() ?? Date()).addingTimeInterval(interval)
             // NSBackgroundActivityScheduler waits a full interval after launch; catch up if overdue.
             scheduleCatchUp(ifOlderThan: interval)
         }
-
-        if config.cloudDeepScan {
-            let a = NSBackgroundActivityScheduler(identifier: "com.local.quickfind.cloud-deep-scan")
-            a.repeats = true
-            a.interval = RescanScheduler.deepInterval
-            a.tolerance = 24 * 3600
-            a.qualityOfService = .background
-            a.schedule { [weak self, weak a] completion in
-                guard let self, let a else { completion(.finished); return }
-                DispatchQueue.main.async { self.activityFired(deep: true, activity: a, completion: completion) }
-            }
-            deepActivity = a
-        }
     }
 
     /// Manual "Rescan Cloud Folders Now" (ignores the power rule: the user asked for it).
-    func runNow(deep: Bool) {
-        run(deep, { false }) { [weak self] finished in
-            if finished && deep { UserDefaults.standard.set(Date(), forKey: RescanScheduler.lastDeepKey) }
+    /// A deep scan if that option is on, like scheduled rescans.
+    func runNow() {
+        run(config.cloudDeepScan, { false }) { [weak self] _ in
             self?.refreshNextRun()
         }
     }
 
     // MARK: - Internals
 
-    private func activityFired(deep: Bool, activity: NSBackgroundActivityScheduler,
+    private func activityFired(activity: NSBackgroundActivityScheduler,
                                completion: @escaping NSBackgroundActivityScheduler.CompletionHandler) {
-        let needsPower = deep || config.cloudRescanOnlyOnPower
-        if needsPower && PowerMonitor.shared.onBattery {
+        if config.cloudRescanOnlyOnPower && PowerMonitor.shared.onBattery {
             log.notice("Cloud scan deferred: on battery")
             completion(.deferred)
             return
         }
-        if deep, let last = UserDefaults.standard.object(forKey: RescanScheduler.lastDeepKey) as? Date,
-           Date().timeIntervalSince(last) < RescanScheduler.deepInterval * 0.8 {
-            completion(.finished)   // already done recently (e.g. manually)
-            return
-        }
-        run(deep, { activity.shouldDefer }) { [weak self] finished in
-            if finished && deep { UserDefaults.standard.set(Date(), forKey: RescanScheduler.lastDeepKey) }
+        run(config.cloudDeepScan, { activity.shouldDefer }) { [weak self] finished in
             completion(finished ? .finished : .deferred)
             DispatchQueue.main.async { self?.refreshNextRun() }
         }
@@ -171,7 +147,7 @@ final class RescanScheduler {
             log.notice("Cloud scan postponed until power is connected")
             return
         }
-        runNow(deep: false)
+        runNow()
     }
 
     private func scheduleDaily() {

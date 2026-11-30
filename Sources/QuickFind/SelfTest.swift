@@ -90,6 +90,7 @@ enum SelfTest {
         config.downrankInDateSizeSorts = true
         config.cloudFolders = [root + "/cloudsim"]
         config.cloudRescanMode = "manual"
+        config.batteryUpdateSeconds = 10
         let store = IndexStore(config: config)
         store.start()
         waitUntil("initial crawl") { !store.status.indexing && store.status.count > 0 }
@@ -119,6 +120,18 @@ enum SelfTest {
         expect("cloud_new", contains: "cloud_new.pages", store)
         expect("cloud_doc", lacks: "cloud_doc.gdoc", store)
         report(store.status.cloudItems == 5 && store.status.lastCloudScan != nil, "cloud status updated")
+
+        // "Also fetch folder listings" makes every rescan, including Rescan Now, a deep scan.
+        var sawDeep: [Bool] = []
+        let sched = RescanScheduler(run: { deep, _, done in sawDeep.append(deep); done(true) }, lastScan: { Date() })
+        var deepCfg = config
+        deepCfg.cloudDeepScan = true
+        sched.configure(deepCfg)
+        sched.runNow()
+        deepCfg.cloudDeepScan = false
+        sched.configure(deepCfg)
+        sched.runNow()
+        report(sawDeep == [true, false], "Rescan Now follows the deep-scan option (got \(sawDeep))")
 
         // Downranked folders don't apply inside cloud folders (option on), but do with it off.
         var dr = config
@@ -171,6 +184,29 @@ enum SelfTest {
         // Size sort covers the whole match set.
         try? Data(count: 300_000).write(to: URL(fileURLWithPath: root + "/initial/big_blob.bin"))
         eventuallyFirst("", sort: .size(ascending: false), is: "big_blob.bin", store)
+
+        // On battery in the background, changes are batched (10 s here)…
+        store.setOnBattery(true)
+        spin(0.3)
+        report(store.currentLatency == 10, "background on battery: changes batched every 10 s (got \(store.currentLatency))")
+        spin(1.2)
+        fm.createFile(atPath: root + "/batched_change.txt", contents: Data())
+        spin(2.0)
+        expect("batched_change", lacks: "batched_change.txt", store)   // still held back by FSEvents
+        // …but the moment the window is in use, held-back changes are delivered and latency drops.
+        let tFocus = Date()
+        store.setInteractive(true)
+        eventually("batched_change", contains: "batched_change.txt", store)
+        report(Date().timeIntervalSince(tFocus) < 1.0, String(format: "in use: held-back change visible in %.2fs", Date().timeIntervalSince(tFocus)))
+        report(store.currentLatency == 0.2, "in use: changes picked up every 0.2 s, even on battery")
+        fm.createFile(atPath: root + "/interactive_change.txt", contents: Data())
+        let tLive = Date()
+        eventually("interactive_change", contains: "interactive_change.txt", store)
+        report(Date().timeIntervalSince(tLive) < 1.0, String(format: "in use: new change visible in %.2fs", Date().timeIntervalSince(tLive)))
+        store.setInteractive(false)
+        store.setOnBattery(false)
+        spin(0.3)
+        report(store.currentLatency == 1, "background on power: every 1 s")
 
         // Live: a new file inside an excluded folder stays out of the index.
         fm.createFile(atPath: root + "/skipme/live_excluded.txt", contents: Data())

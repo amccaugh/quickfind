@@ -67,6 +67,12 @@ final class FSWatcher {
 
     static var currentEventId: FSEventStreamEventId { FSEventsGetCurrentEventId() }
 
+    /// Delivers any changes FSEvents is still holding back (for its latency) right now.
+    /// Returns after the handler has been called for them.
+    func flush() {
+        if let stream { FSEventStreamFlushSync(stream) }
+    }
+
     func stop() {
         if let stream {
             FSEventStreamStop(stream)
