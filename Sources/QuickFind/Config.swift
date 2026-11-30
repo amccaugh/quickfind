@@ -30,7 +30,15 @@ struct Config: Codable, Equatable {
     var cloudFolders: [String] = Config.defaultCloudFolders
     /// "interval", "daily" or "manual"
     var cloudRescanMode: String = "interval"
-    var cloudRescanHours: Int = 6
+    var cloudRescanEvery: Int = 6
+    /// "minutes", "hours" or "days"
+    var cloudRescanUnit: String = "hours"
+
+    /// Seconds between interval rescans (at least 5 minutes).
+    var cloudRescanInterval: TimeInterval {
+        let unit: TimeInterval = cloudRescanUnit == "minutes" ? 60 : cloudRescanUnit == "days" ? 86_400 : 3_600
+        return max(300, TimeInterval(max(1, cloudRescanEvery)) * unit)
+    }
     /// "HH:MM", used in daily mode
     var cloudRescanTime: String = "03:00"
     var cloudRescanOnlyOnPower: Bool = true
@@ -79,7 +87,8 @@ struct Config: Codable, Equatable {
         case downrankedFolders, downrankedNames, downrankInRelevance, downrankInDateSizeSorts
         case hideDownrankedWhenEmpty, hideFoldersWhenEmpty
         case hotkey, maxResults, fdPath, fzfPath
-        case cloudFolders, cloudRescanMode, cloudRescanHours, cloudRescanTime, cloudRescanOnlyOnPower
+        case cloudFolders, cloudRescanMode, cloudRescanEvery, cloudRescanUnit, cloudRescanTime, cloudRescanOnlyOnPower
+        case cloudRescanHours   // legacy (hours only)
         case cloudDeepScan, cloudIgnoresDownrankedFolders, batteryUpdateSeconds
         // Legacy keys, read for migration only.
         case excludes, recentFilesOnly
@@ -144,7 +153,14 @@ struct Config: Codable, Equatable {
             cloudFolders = Config.defaultCloudFolders
         }
         cloudRescanMode = try c.decodeIfPresent(String.self, forKey: .cloudRescanMode) ?? "interval"
-        cloudRescanHours = max(1, try c.decodeIfPresent(Int.self, forKey: .cloudRescanHours) ?? 6)
+        if let every = try c.decodeIfPresent(Int.self, forKey: .cloudRescanEvery) {
+            cloudRescanEvery = max(1, every)
+            cloudRescanUnit = try c.decodeIfPresent(String.self, forKey: .cloudRescanUnit) ?? "hours"
+        } else {
+            cloudRescanEvery = max(1, try c.decodeIfPresent(Int.self, forKey: .cloudRescanHours) ?? 6)
+            cloudRescanUnit = "hours"
+        }
+        if !["minutes", "hours", "days"].contains(cloudRescanUnit) { cloudRescanUnit = "hours" }
         cloudRescanTime = try c.decodeIfPresent(String.self, forKey: .cloudRescanTime) ?? "03:00"
         cloudRescanOnlyOnPower = try c.decodeIfPresent(Bool.self, forKey: .cloudRescanOnlyOnPower) ?? true
         cloudDeepScan = try c.decodeIfPresent(Bool.self, forKey: .cloudDeepScan) ?? false
@@ -171,7 +187,8 @@ struct Config: Codable, Equatable {
         try c.encodeIfPresent(fzfPath, forKey: .fzfPath)
         try c.encode(cloudFolders, forKey: .cloudFolders)
         try c.encode(cloudRescanMode, forKey: .cloudRescanMode)
-        try c.encode(cloudRescanHours, forKey: .cloudRescanHours)
+        try c.encode(cloudRescanEvery, forKey: .cloudRescanEvery)
+        try c.encode(cloudRescanUnit, forKey: .cloudRescanUnit)
         try c.encode(cloudRescanTime, forKey: .cloudRescanTime)
         try c.encode(cloudRescanOnlyOnPower, forKey: .cloudRescanOnlyOnPower)
         try c.encode(cloudDeepScan, forKey: .cloudDeepScan)

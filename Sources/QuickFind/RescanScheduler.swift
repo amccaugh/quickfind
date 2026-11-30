@@ -79,7 +79,7 @@ final class RescanScheduler {
         case "manual":
             break
         default:
-            let interval = TimeInterval(max(1, config.cloudRescanHours)) * 3600
+            let interval = config.cloudRescanInterval
             let a = NSBackgroundActivityScheduler(identifier: "com.local.quickfind.cloud-rescan")
             a.repeats = true
             a.interval = interval
@@ -123,7 +123,7 @@ final class RescanScheduler {
         switch config.cloudRescanMode {
         case "daily": break   // set when the timer is scheduled
         case "manual": nextRun = nil
-        default: nextRun = (lastScan() ?? Date()).addingTimeInterval(TimeInterval(max(1, config.cloudRescanHours)) * 3600)
+        default: nextRun = (lastScan() ?? Date()).addingTimeInterval(config.cloudRescanInterval)
         }
     }
 

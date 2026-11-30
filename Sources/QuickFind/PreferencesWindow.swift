@@ -541,7 +541,8 @@ private struct CloudSection: View {
                 title: "Cloud folders",
                 help: "Google Drive, Dropbox, OneDrive, iCloud Drive and similar. Scanned without downloading "
                     + "anything: folders whose contents aren’t on this Mac yet are listed but not looked inside. "
-                    + "Changes are watched live; full rescans follow the schedule below.",
+                    + "Changes are tracked live on a best-effort basis (QuickFind sees a change once the cloud app "
+                    + "has synced it to this Mac); the rescans below catch anything that was missed.",
                 placeholder: "~/Library/CloudStorage",
                 items: $model.config.cloudFolders, pickFolders: true)
             HStack {
@@ -554,15 +555,25 @@ private struct CloudSection: View {
                 .labelsHidden()
                 .fixedSize()
                 if model.config.cloudRescanMode == "interval" {
-                    TextField("", value: $model.config.cloudRescanHours, formatter: Self.hoursFormatter)
-                        .frame(width: 36)
-                    Stepper("", value: $model.config.cloudRescanHours, in: 1...48).labelsHidden()
-                    Text(model.config.cloudRescanHours == 1 ? "hour" : "hours")
+                    TextField("", value: $model.config.cloudRescanEvery, formatter: Self.everyFormatter)
+                        .frame(width: 40)
+                    Stepper("", value: $model.config.cloudRescanEvery, in: 1...999).labelsHidden()
+                    Picker("", selection: $model.config.cloudRescanUnit) {
+                        Text(model.config.cloudRescanEvery == 1 ? "minute" : "minutes").tag("minutes")
+                        Text(model.config.cloudRescanEvery == 1 ? "hour" : "hours").tag("hours")
+                        Text(model.config.cloudRescanEvery == 1 ? "day" : "days").tag("days")
+                    }
+                    .labelsHidden()
+                    .fixedSize()
                 } else if model.config.cloudRescanMode == "daily" {
                     DatePicker("", selection: timeBinding, displayedComponents: .hourAndMinute)
                         .labelsHidden()
                         .fixedSize()
                 }
+            }
+            if model.config.cloudRescanMode == "interval" && model.config.cloudRescanUnit == "minutes"
+                && model.config.cloudRescanEvery < 5 {
+                Text("Rescans run at most every 5 minutes.").font(.caption).foregroundColor(.orange)
             }
             Toggle("Only rescan when connected to power", isOn: $model.config.cloudRescanOnlyOnPower)
             Toggle("Also fetch folder listings that aren’t on this Mac (never file contents)",
@@ -576,8 +587,8 @@ private struct CloudSection: View {
         }
     }
 
-    static let hoursFormatter: NumberFormatter = {
-        let f = NumberFormatter(); f.minimum = 1; f.maximum = 48; f.allowsFloats = false; return f
+    static let everyFormatter: NumberFormatter = {
+        let f = NumberFormatter(); f.minimum = 1; f.maximum = 999; f.allowsFloats = false; return f
     }()
 
     private var timeBinding: Binding<Date> {

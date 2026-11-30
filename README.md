@@ -110,8 +110,8 @@ Changes here take effect after **Apply & Rescan**.
 The defaults are `~/Library/CloudStorage` (Google Drive, Dropbox, OneDrive…) and `~/Library/Mobile Documents` (iCloud Drive). Cloud folders are indexed differently, because a normal scan of them makes macOS's File Provider download every folder listing. That can keep `fileproviderd` and Finder busy for a long time.
 
 - **Never downloads anything.** QuickFind runs with macOS's "don't materialize dataless files" I/O policy, so its own file-system calls can't trigger a download. Its crawler only reads folder listings that are already on this Mac. A folder whose contents have never been fetched is listed, but not looked inside. Preferences shows how many such folders there are.
-- **Watched live** between rescans, like everything else.
-- **Rescan schedule:** every *N* hours (default 6), daily at a set time, or only when you click **Rescan Cloud Folders Now**. By default, rescans run only when the Mac is on power. Interval rescans use macOS's background-activity scheduler, which picks moments when the Mac is idle. A daily rescan missed while the Mac was asleep runs after it wakes.
+- **Watched live, best effort:** changes are tracked as the cloud app syncs them to this Mac. Scheduled rescans catch anything that was missed, such as changes in folders whose listing isn't on this Mac.
+- **Rescan schedule:** every *N* minutes, hours or days (default 6 hours; at most every 5 minutes), daily at a set time, or only when you click **Rescan Cloud Folders Now**. By default, rescans run only when the Mac is on power. Interval rescans use macOS's background-activity scheduler, which picks moments when the Mac is idle. A daily rescan missed while the Mac was asleep runs after it wakes.
 - **Also fetch folder listings that aren't on this Mac** (optional, off by default): every rescan, scheduled or manual, also fetches missing folder listings at a limited rate, so every cloud folder becomes searchable. It never fetches file contents.
 
 On a Google Drive with about 150,000 items, a cloud rescan takes a few seconds, and `fileproviderd` uses essentially no CPU during it.

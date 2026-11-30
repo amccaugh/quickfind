@@ -79,6 +79,18 @@ enum SelfTest {
                    "migration moves cloud drives from excluded to cloud folders")
         } else { report(false, "migration decodes") }
 
+        // Rescan interval units, and configs from before units existed.
+        var iv = Config.defaults
+        iv.cloudRescanEvery = 30; iv.cloudRescanUnit = "minutes"
+        let m30 = iv.cloudRescanInterval
+        iv.cloudRescanEvery = 2; iv.cloudRescanUnit = "days"
+        let d2 = iv.cloudRescanInterval
+        iv.cloudRescanEvery = 1; iv.cloudRescanUnit = "minutes"
+        report(m30 == 1800 && d2 == 172_800 && iv.cloudRescanInterval == 300, "rescan interval units (5 min minimum)")
+        if let old = try? JSONDecoder().decode(Config.self, from: Data(#"{"cloudRescanHours": 12}"#.utf8)) {
+            report(old.cloudRescanEvery == 12 && old.cloudRescanUnit == "hours", "old hours-only setting migrates")
+        } else { report(false, "old hours-only setting decodes") }
+
         var config = Config.load().0
         config.roots = [root]
         config.hideDownrankedWhenEmpty = false

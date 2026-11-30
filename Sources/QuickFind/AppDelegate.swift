@@ -179,7 +179,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             window.refreshNow()
         }
         let scheduleChanged = new.cloudFolders != old.cloudFolders || new.cloudRescanMode != old.cloudRescanMode
-            || new.cloudRescanHours != old.cloudRescanHours || new.cloudRescanTime != old.cloudRescanTime
+            || new.cloudRescanInterval != old.cloudRescanInterval || new.cloudRescanTime != old.cloudRescanTime
             || new.cloudRescanOnlyOnPower != old.cloudRescanOnlyOnPower || new.cloudDeepScan != old.cloudDeepScan
         if scheduleChanged { scheduler.configure(config); updatePrefsSchedule() }
     }
