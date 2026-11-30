@@ -207,7 +207,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
 
-        let hint = NSTextField(labelWithString: "↩ open   ⌘↩ reveal   ⌥↩ Terminal   ⌘C copy   ⌥⌘C copy path   ⌘Y preview   ⌘F mode")
+        let hint = NSTextField(labelWithString: "↩ open   ⌘↩ show in Finder   ⌥↩ Terminal   ⌘C copy   ⌥⌘C copy path   ⌘Y preview   ⌘F mode")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         hint.alignment = .right
@@ -487,7 +487,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
             m.addItem(i)
         }
         item("Open", #selector(menuOpen), "\r", [])
-        item("Reveal in Finder", #selector(menuReveal), "\r", [.command])
+        item("Show in Finder", #selector(menuReveal), "\r", [.command])
         item("Open Terminal Here", #selector(menuTerminal), "\r", [.option])
         item("Quick Look", #selector(menuQuickLook), "y", [.command])
         m.addItem(.separator())

@@ -49,7 +49,7 @@ The default hotkey is **⌃⌥Space** (Control-Option-Space), and you can change
 | *type* | Filter results as you type |
 | ↑ ↓ PgUp PgDn | Move the selection |
 | ↩ / double-click | Open |
-| ⌘↩ or ⌘R | Reveal in Finder |
+| ⌘↩ or ⌘R | Show in Finder |
 | ⌥↩ | Open Terminal in the item's folder |
 | ⌘C | Copy the file(s), as in Finder: paste into Finder to copy them, or into text to get their names |
 | ⌥⌘C | Copy path, single-quoted when needed so it can be pasted into a shell; several paths are separated by spaces |
