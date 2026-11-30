@@ -8,7 +8,7 @@ mkdir -p .build
 BIN=".build/QuickFind"
 swiftc -Ounchecked -target "$(uname -m)-apple-macos13.0" -sdk "$(xcrun --show-sdk-path)" \
     -module-name QuickFind Sources/QuickFind/*.swift \
-    -framework AppKit -framework Carbon -framework Quartz -framework CoreServices -framework ServiceManagement \
+    -framework AppKit -framework Carbon -framework Quartz -framework CoreServices -framework ServiceManagement -framework IOKit \
     -o "$BIN"
 
 APP="QuickFind.app"

@@ -21,6 +21,12 @@ enum SelfTest {
         try? fm.createDirectory(atPath: root + "/downranked", withIntermediateDirectories: true)
         try? fm.createDirectory(atPath: root + "/Thing.app/Contents", withIntermediateDirectories: true)
         fm.createFile(atPath: root + "/Thing.app/Contents/inner_app_file", contents: Data())
+        // A simulated cloud folder (crawled by CloudCrawler instead of fd)
+        try? fm.createDirectory(atPath: root + "/cloudsim/Team Drive/sub", withIntermediateDirectories: true)
+        fm.createFile(atPath: root + "/cloudsim/Team Drive/cloud_doc.gdoc", contents: Data())
+        fm.createFile(atPath: root + "/cloudsim/Team Drive/sub/cloud_sheet.xlsx", contents: Data())
+        fm.createFile(atPath: root + "/cloudsim/Team Drive/.hidden_cloud", contents: Data())
+        fm.createFile(atPath: root + "/cloudsim/Team Drive/junk.tmpx", contents: Data())   // excluded name
         fm.createFile(atPath: root + "/rankcheck_normal.txt", contents: Data())
         Thread.sleep(forTimeInterval: 1.1)
         fm.createFile(atPath: root + "/downranked/rankcheck_down.txt", contents: Data())
@@ -52,6 +58,27 @@ enum SelfTest {
         report(pb.string(forType: .string) == "one file.txt\nSafari.app", "⌘C text representation is the file names")
         pb.releaseGlobally()
 
+        // Never-download policy is active in this process.
+        report(CloudCrawler.disableMaterialization() && CloudCrawler.materializationDisabled,
+               "process refuses cloud materialization")
+
+        // Daily schedule: next occurrence of HH:MM.
+        var cal = Calendar(identifier: .gregorian)
+        cal.timeZone = TimeZone(identifier: "UTC")!
+        let base = cal.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 2, minute: 30))!
+        let n1 = RescanScheduler.nextDaily(after: base, time: "03:00", calendar: cal)
+        let n2 = RescanScheduler.nextDaily(after: base, time: "01:15", calendar: cal)
+        report(n1 == cal.date(from: DateComponents(year: 2026, month: 3, day: 10, hour: 3, minute: 0)), "daily 03:00 → later today")
+        report(n2 == cal.date(from: DateComponents(year: 2026, month: 3, day: 11, hour: 1, minute: 15)), "daily 01:15 → tomorrow")
+        report(RescanScheduler.nextDaily(after: base, time: "25:00", calendar: cal) == nil, "invalid time rejected")
+
+        // Migration: old configs excluded cloud drives; they are indexed as cloud folders now.
+        let legacy = #"{"excludedFolders": ["~/Library/Caches", "~/Library/CloudStorage", "~/Library/Mobile Documents"]}"#
+        if let migrated = try? JSONDecoder().decode(Config.self, from: Data(legacy.utf8)) {
+            report(migrated.excludedFolders == ["~/Library/Caches"] && migrated.cloudFolders == Config.defaultCloudFolders,
+                   "migration moves cloud drives from excluded to cloud folders")
+        } else { report(false, "migration decodes") }
+
         var config = Config.load().0
         config.roots = [root]
         config.hideDownrankedWhenEmpty = false
@@ -61,6 +88,8 @@ enum SelfTest {
         config.downrankedFolders = [root + "/downranked"]
         config.downrankedNames = ["*.app/"]
         config.downrankInDateSizeSorts = true
+        config.cloudFolders = [root + "/cloudsim"]
+        config.cloudRescanMode = "manual"
         let store = IndexStore(config: config)
         store.start()
         waitUntil("initial crawl") { !store.status.indexing && store.status.count > 0 }
@@ -70,6 +99,37 @@ enum SelfTest {
         expect(".git", lacks: ".git", store)
         expect("!alpha report", lacks: "alpha_report.pdf", store)
         expect("hidden_by_folder", lacks: "hidden_by_folder.txt", store)
+
+        // Cloud folder: skipped by fd, crawled by CloudCrawler with the same rules.
+        report(Indexer.fdArguments(config: config, root: root).contains("/cloudsim"), "fd is told to skip the cloud folder")
+        expect("cloud_sheet", contains: "cloudsim/Team Drive/sub/cloud_sheet.xlsx", store)
+        expect("cloud_doc", contains: "cloud_doc.gdoc", store)
+        expect("hidden_cloud", contains: ".hidden_cloud", store)
+        expect("junk", lacks: "junk.tmpx", store)
+        let crawled = CloudCrawler.crawl(folders: [root + "/cloudsim"], excluder: ExcludeMatcher(config: config))
+        report(crawled.entries == 5 && crawled.skippedDataless == 0,
+               "cloud crawl finds 5 items (2 folders, 3 files), nothing skipped (got \(crawled.entries))")
+        // A cloud-only rescan swaps in fresh results without a full rescan.
+        try? fm.removeItem(atPath: root + "/cloudsim/Team Drive/cloud_doc.gdoc")
+        fm.createFile(atPath: root + "/cloudsim/Team Drive/cloud_new.pages", contents: Data())
+        var cloudDone: Bool?
+        store.rescanCloud(deep: false, completion: { cloudDone = $0 })
+        waitUntil("cloud rescan") { cloudDone != nil }
+        report(cloudDone == true && !store.status.indexing, "cloud rescan finished without a full rescan")
+        expect("cloud_new", contains: "cloud_new.pages", store)
+        expect("cloud_doc", lacks: "cloud_doc.gdoc", store)
+        report(store.status.cloudItems == 5 && store.status.lastCloudScan != nil, "cloud status updated")
+
+        // Downranked folders don't apply inside cloud folders (option on), but do with it off.
+        var dr = config
+        dr.downrankedFolders = [root]
+        let exempt = DownrankRules(config: dr)
+        dr.cloudIgnoresDownrankedFolders = false
+        let notExempt = DownrankRules(config: dr)
+        let cloudFile = root + "/cloudsim/Team Drive/sub/cloud_sheet.xlsx"
+        report(exempt.reason(for: cloudFile, isDir: false) == nil && exempt.reason(for: root + "/beta.txt", isDir: false) != nil,
+               "cloud files exempt from downranked folders")
+        report(notExempt.reason(for: cloudFile, isDir: false) != nil, "exemption off: cloud files downranked")
         expect("scratch", lacks: "scratch.tmpx", store)
 
         // Downranking: the newer file in a downranked folder is listed after the normal one…

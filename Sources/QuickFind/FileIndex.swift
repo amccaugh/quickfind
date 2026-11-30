@@ -44,6 +44,8 @@ final class FileIndex {
     private(set) var aliveCount = 0
     let roots: [String]
     private(set) var downrank: DownrankRules
+    /// Cloud folders whose listing wasn't on this Mac at the last crawl (not looked inside).
+    var cloudSkipped = 0
 
     private var lastParent: [UInt8] = []
     private var lastParentIdx: UInt32 = .max
@@ -179,7 +181,9 @@ final class FileIndex {
         }
         if selfDir >= 0 && !downrank.folders.isEmpty {
             let p = dirPath(Int(selfDir))
-            if downrank.folders.contains(p) { return true }
+            if downrank.folders.contains(p) && !downrank.exemptFolders.contains(where: { Config.isUnder(p, $0) }) {
+                return true
+            }
         }
         return false
     }
@@ -312,6 +316,20 @@ final class FileIndex {
         children[d] = []
         dirs[d].alive = false
         if dirLookup[path] == UInt32(d) { dirLookup.removeValue(forKey: path) }
+    }
+
+    /// Number of live entries below a folder record.
+    func countDescendants(of d: Int) -> Int {
+        var n = 0
+        var stack = [d]
+        while let cur = stack.popLast() {
+            for c in children[cur] where entries[Int(c)].alive {
+                n += 1
+                let sd = entries[Int(c)].selfDir
+                if sd >= 0 { stack.append(Int(sd)) }
+            }
+        }
+        return n
     }
 
     /// Removes everything below a folder but keeps the folder itself (used before re-crawling it).

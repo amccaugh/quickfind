@@ -16,6 +16,7 @@ let package = Package(
                 .linkedFramework("Quartz"),
                 .linkedFramework("CoreServices"),
                 .linkedFramework("ServiceManagement"),
+                .linkedFramework("IOKit"),
             ]
         )
     ]

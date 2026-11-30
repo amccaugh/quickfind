@@ -10,10 +10,11 @@ With nothing typed, QuickFind shows your **most recently modified files**, so wh
 
 - ⚡ **Fast:** an in-memory index with a multi-threaded substring search. About 5 ms per query over 1.3 million files on Apple Silicon.
 - 🔄 **Always current:** live updates from FSEvents, typically within a second. On relaunch, QuickFind replays the file-system history instead of re-scanning everything.
+- ☁️ **Cloud drives:** Google Drive, Dropbox, OneDrive and iCloud Drive are searchable without QuickFind ever downloading anything. They're rescanned on a schedule (every 6 hours by default) and watched for changes in between.
 - 🔍 **Two match modes:** Everything-style substring matching (default), or fuzzy matching powered by [fzf](https://github.com/junegunn/fzf).
 - 🗂 **Sorting:** by relevance, or by **date modified** or **size** across *all* matches, not just the first page.
 - ⚙️ **Visible rules:** a Preferences window lists exactly which folders are scanned, excluded and ranked lower. Nothing is filtered or reordered behind your back.
-- 🪶 **Lightweight:** a menu-bar app with no Dock icon. About 160–230 MB of RAM for 1.3M files.
+- 🪶 **Lightweight:** a menu-bar app with no Dock icon. About 160–230 MB of RAM for 1.3M files, and essentially no CPU when idle. On battery, file changes are batched to save power.
 
 ## Requirements
 
@@ -99,12 +100,21 @@ Changes here take effect after **Apply & Rescan**.
 | Setting | Default | Meaning |
 |---|---|---|
 | Folders to scan | `~`, `/Applications` | Everything inside is indexed |
-| Excluded folders | `~/Library/Caches`, `~/Library/Containers`, `~/Library/Group Containers`, `~/Library/Logs`, `~/Library/Metadata`, `~/Library/CloudStorage`, `~/Library/Mobile Documents` | Never indexed |
+| Excluded folders | `~/Library/Caches`, `~/Library/Containers`, `~/Library/Group Containers`, `~/Library/Logs`, `~/Library/Metadata` | Never indexed |
 | Excluded names | `.git`, `node_modules`, `__pycache__`, `.DS_Store`, `.Trash`, `.cache`, `*.photoslibrary` | Any matching file or folder name, anywhere, plus its contents |
 | Include hidden files | on | Index dotfiles and dot-folders |
 | Respect .gitignore rules | off | Off: git-ignored files (build output, `.env`, data…) are still indexed. The `.gitignore` files themselves are always indexed |
 
-Cloud-drive folders (Google Drive, Dropbox, OneDrive, iCloud Drive) are excluded by default. Scanning them makes macOS's File Provider fetch every remote folder listing, which can keep `fileproviderd` and Finder busy for a long time. Remove them from the list if you want them searchable anyway.
+### Cloud folders
+
+The defaults are `~/Library/CloudStorage` (Google Drive, Dropbox, OneDrive…) and `~/Library/Mobile Documents` (iCloud Drive). Cloud folders are indexed differently, because a normal scan of them makes macOS's File Provider download every folder listing. That can keep `fileproviderd` and Finder busy for a long time.
+
+- **Never downloads anything.** QuickFind runs with macOS's "don't materialize dataless files" I/O policy, so its own file-system calls can't trigger a download. Its crawler only reads folder listings that are already on this Mac. A folder whose contents have never been fetched is listed, but not looked inside. Preferences shows how many such folders there are.
+- **Watched live** between rescans, like everything else.
+- **Rescan schedule:** every *N* hours (default 6), daily at a set time, or only when you click **Rescan Cloud Folders Now**. By default, rescans run only when the Mac is on power. Interval rescans use macOS's background-activity scheduler, which picks moments when the Mac is idle. A daily rescan missed while the Mac was asleep runs after it wakes.
+- **Deep scan** (optional, weekly, on power only): fetches the folder listings that aren't on this Mac, at a limited rate. It never fetches file contents. There's also a **Deep Scan Now** button.
+
+On a Google Drive with about 150,000 items, a cloud rescan takes a few seconds, and `fileproviderd` uses essentially no CPU during it.
 
 ### Ranking
 
@@ -126,6 +136,7 @@ When the empty-search list hides anything, the status line says so.
 ### General
 
 The General tab has:
+- how often file changes are applied on battery (default every 10 seconds; on power, every second)
 - the hotkey recorder
 - the maximum number of results shown (default 1000)
 - **Open QuickFind at login** (a standard macOS login item)
@@ -145,6 +156,11 @@ The General tab has:
   - FSEvents with per-file events: each change is checked with `lstat` and applied to the index.
   - Folders moved in from elsewhere are crawled.
   - Excluded folders are filtered out by FSEvents itself.
+- **Cloud folders:** a native crawler (`opendir`/`readdir`/`lstat`) runs under the process-wide `IOPOL_MATERIALIZE_DATALESS_FILES_OFF` policy. It skips folders flagged `SF_DATALESS`, and its disk I/O is throttled at background priority.
+- **Battery:**
+  - The search window only refreshes its results while it's focused.
+  - On battery, FSEvents batches changes every 10 s.
+  - The cache is written at most every 2 min (10 min on battery) while files keep changing.
 - **Cache:** the index is saved to `~/Library/Caches/QuickFind/` together with the last processed FSEvents ID.
   - On launch the cache loads in about a second.
   - Changes made while QuickFind wasn't running are replayed from the system's FSEvents history.
@@ -155,6 +171,7 @@ The General tab has:
 
 - **Signing:** builds are ad-hoc signed. macOS treats each rebuild as a new app, so the folder-access prompts may come back after you rebuild, unless QuickFind has Full Disk Access.
 - **`.gitignore` and live changes:** "Respect .gitignore rules" applies to scans. Files created while QuickFind is running are added even if git ignores them, until the next rescan.
+- **Cloud folders:** contents of cloud folders whose listing isn't on this Mac aren't searchable until you open them in Finder or run a deep scan.
 - **Fuzzy mode speed:** fuzzy mode takes roughly 0.5–1 s per query on a million-plus files, because fzf ranks everything each time.
 - **What's searched:** QuickFind searches **file names and paths only**, not file contents.
 - **Prompts can stall indexing:** indexing waits on macOS privacy prompts, so an unanswered prompt leaves the first scan unfinished.

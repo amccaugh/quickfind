@@ -9,10 +9,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: HotKey?
     private var hotkeyItem: NSMenuItem!
     private var prefs: PreferencesWindowController?
+    private var scheduler: RescanScheduler!
 
     private var launchedAtLogin = false
 
     func applicationWillFinishLaunching(_ notification: Notification) {
+        // Never let this process trigger a cloud download (File Provider "dataless" items).
+        if !CloudCrawler.disableMaterialization() { log.error("Could not disable cloud materialization") }
         // The launch Apple Event is only available this early.
         launchedAtLogin = LoginItem.launchedAsLoginItem()
     }
@@ -22,10 +25,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let (cfg, err) = Config.load()
         config = cfg
         store = IndexStore(config: config)
+        store.setOnBattery(PowerMonitor.shared.onBattery)
         window = SearchWindowController(store: store)
         buildStatusItem()
         registerHotKey()
         store.start()
+        PowerMonitor.shared.observe { [weak self] onBattery in self?.store.setOnBattery(onBattery) }
+        scheduler = RescanScheduler(run: { [weak self] deep, shouldStop, done in
+            guard let store = self?.store else { done(true); return }
+            store.rescanCloud(deep: deep, shouldStop: shouldStop) { finished in
+                DispatchQueue.main.async { done(finished); self?.updatePrefsSchedule() }
+            }
+        }, lastScan: { [weak self] in self?.store.status.lastCloudScan })
+        scheduler.configure(config)
         // Write back in the current format (migrates older config files).
         config.save()
         if let err { alert("Config error", err) }
@@ -76,6 +88,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         m.addItem(.separator())
         m.addItem(withTitle: "Preferences…", action: #selector(showPreferences), keyEquivalent: ",").target = self
         m.addItem(withTitle: "Rescan Now", action: #selector(rescan), keyEquivalent: "").target = self
+        m.addItem(withTitle: "Rescan Cloud Folders", action: #selector(rescanCloud), keyEquivalent: "").target = self
         m.addItem(withTitle: "Reload Settings File", action: #selector(reloadConfig), keyEquivalent: "").target = self
         m.addItem(.separator())
         m.addItem(withTitle: "Quit QuickFind", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
@@ -111,11 +124,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     @objc private func rescan() { store.rescan() }
 
+    @objc private func rescanCloud() { scheduler.runNow(deep: false) }
+
+    private func updatePrefsSchedule() {
+        prefs?.model.cloudNextRun = scheduler.nextRun
+    }
+
     @objc private func showPreferences() {
         if prefs == nil {
             let model = PreferencesModel(config: config)
             model.onApply = { [weak self] c in self?.apply(c) }
             model.onRescanNow = { [weak self] in self?.store.rescan() }
+            model.onRescanCloud = { [weak self] deep in self?.scheduler.runNow(deep: deep) }
             model.onHotkeyRecording = { [weak self] recording in
                 // Don't let the current hotkey fire while the user records a new one.
                 guard let self else { return }
@@ -123,6 +143,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             }
             prefs = PreferencesWindowController(model: model)
             bindPrefsToStore()
+            updatePrefsSchedule()
         }
         prefs?.model.refreshLoginItem()
         prefs?.show()
@@ -148,13 +169,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             store.flush()
             store.stop()
             store = IndexStore(config: config)
+            store.setOnBattery(PowerMonitor.shared.onBattery)
             window.setStore(store)
             bindPrefsToStore()
             store.start()
         } else {
             store.updateSettings(config)
+            if new.batteryUpdateSeconds != old.batteryUpdateSeconds { store.setOnBattery(PowerMonitor.shared.onBattery) }
             window.refreshNow()
         }
+        let scheduleChanged = new.cloudFolders != old.cloudFolders || new.cloudRescanMode != old.cloudRescanMode
+            || new.cloudRescanHours != old.cloudRescanHours || new.cloudRescanTime != old.cloudRescanTime
+            || new.cloudRescanOnlyOnPower != old.cloudRescanOnlyOnPower || new.cloudDeepScan != old.cloudDeepScan
+        if scheduleChanged { scheduler.configure(config); updatePrefsSchedule() }
     }
 
     /// Re-reads the settings file (for hand edits).

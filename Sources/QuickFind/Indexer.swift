@@ -12,7 +12,8 @@ enum Indexer {
         }
         // fd anchors a leading "/" in an exclude glob to the search root.
         let prefix = root == "/" ? "/" : root + "/"
-        for f in config.expandedExcludedFolders where f.hasPrefix(prefix) {
+        // Cloud folders are crawled separately by CloudCrawler, which never triggers downloads.
+        for f in config.expandedExcludedFolders + config.expandedCloudFolders where f.hasPrefix(prefix) {
             args += ["--exclude", "/" + f.dropFirst(prefix.count)]
         }
         args += [".", root]
@@ -64,12 +65,21 @@ enum Indexer {
                            sizeHint: (entries: Int, nameBytes: Int, dirBytes: Int)? = nil,
                            progress: ((Int) -> Void)? = nil,
                            cancelled: () -> Bool = { false }) -> FileIndex? {
-        let roots = config.expandedRoots
-        let index = FileIndex(roots: roots, downrank: downrank ?? DownrankRules(config: config))
+        let index = FileIndex(roots: config.allRoots, downrank: downrank ?? DownrankRules(config: config))
         if let h = sizeHint { index.reserve(entries: h.entries, nameBytes: h.nameBytes, dirBytes: h.dirBytes) }
-        for r in roots {
+        for r in config.expandedRoots {
             if !crawl(root: r, config: config, into: index, progress: progress, cancelled: cancelled) { return nil }
             if cancelled() { return nil }
+        }
+        let cloud = config.expandedCloudFolders
+        if !cloud.isEmpty {
+            let base = index.aliveCount
+            let r = CloudCrawler.crawl(folders: cloud, excluder: ExcludeMatcher(config: config),
+                                       cancelled: cancelled, progress: { progress?(base + $0) })
+            if r.cancelled { return nil }
+            r.buffer.withUnsafeBufferPointer { _ = index.bulkAdd($0) }
+            index.cloudSkipped = r.skippedDataless
+            log.notice("Cloud crawl: \(r.entries) items, \(r.skippedDataless) folders not available offline")
         }
         index.compact()
         return index
@@ -92,13 +102,16 @@ enum IndexCache {
 
     /// `eventId` is the last FSEvents ID reflected in `data`, so the next launch can replay
     /// only what changed since instead of re-crawling everything.
-    static func save(paths: Data, attrs: Data, fingerprint: String, eventId: UInt64 = 0, lastFullScan: Date? = nil) {
+    static func save(paths: Data, attrs: Data, fingerprint: String, eventId: UInt64 = 0, lastFullScan: Date? = nil,
+                     lastCloudScan: Date? = nil) {
         try? FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         // Atomic replace: a running fzf keeps reading the old file safely.
         try? paths.write(to: pathsURL, options: .atomic)
         try? attrs.write(to: attrsURL, options: .atomic)
         let scan = lastFullScan.map { String(Int($0.timeIntervalSince1970)) } ?? ""
-        try? "\(formatVersion)\n\(fingerprint)\n\(eventId)\n\(scan)".write(to: metaURL, atomically: true, encoding: .utf8)
+        let cloud = lastCloudScan.map { String(Int($0.timeIntervalSince1970)) } ?? ""
+        try? "\(formatVersion)\n\(fingerprint)\n\(eventId)\n\(scan)\n\(cloud)"
+            .write(to: metaURL, atomically: true, encoding: .utf8)
     }
 
     /// Serializes and writes synchronously (for the CLI tools and quitting).
@@ -109,13 +122,13 @@ enum IndexCache {
     static func load(config: Config) -> FileIndex? { loadWithEventId(config: config)?.index }
 
     static func loadWithEventId(config: Config, downrank: DownrankRules? = nil)
-        -> (index: FileIndex, eventId: UInt64, lastFullScan: Date?)? {
+        -> (index: FileIndex, eventId: UInt64, lastFullScan: Date?, lastCloudScan: Date?)? {
         guard let meta = try? String(contentsOf: metaURL, encoding: .utf8) else { return nil }
         let lines = meta.split(separator: "\n", omittingEmptySubsequences: false).map(String.init)
         guard lines.count >= 3, lines[0] == formatVersion, lines[1] == config.indexFingerprint,
               let data = try? Data(contentsOf: pathsURL, options: .mappedIfSafe),
               let attrs = try? Data(contentsOf: attrsURL) else { return nil }
-        let index = FileIndex(roots: config.expandedRoots, downrank: downrank ?? DownrankRules(config: config))
+        let index = FileIndex(roots: config.allRoots, downrank: downrank ?? DownrankRules(config: config))
         index.statOnAdd = false
         data.withUnsafeBytes { raw in
             let buf = raw.bindMemory(to: UInt8.self)
@@ -133,7 +146,8 @@ enum IndexCache {
         index.statOnAdd = true
         index.compact()
         let scan = lines.count > 3 ? Double(lines[3]).map { Date(timeIntervalSince1970: $0) } : nil
-        return (index, UInt64(lines[2]) ?? 0, scan)
+        let cloud = lines.count > 4 ? Double(lines[4]).map { Date(timeIntervalSince1970: $0) } : nil
+        return (index, UInt64(lines[2]) ?? 0, scan, cloud)
     }
 
     static var isAvailable: Bool { FileManager.default.fileExists(atPath: pathsURL.path) }

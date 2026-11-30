@@ -32,6 +32,8 @@ final class PreferencesModel: ObservableObject {
     /// Applies (and saves) a full config; the app rebuilds the index if indexing settings changed.
     var onApply: ((Config) -> Void)?
     var onRescanNow: (() -> Void)?
+    var onRescanCloud: ((Bool) -> Void)?
+    @Published var cloudNextRun: Date?
     var onHotkeyRecording: ((Bool) -> Void)?
 
     private var pushWork: DispatchWorkItem?
@@ -46,6 +48,7 @@ final class PreferencesModel: ObservableObject {
     private func indexingDiffers(_ a: Config, _ b: Config) -> Bool {
         a.roots != b.roots || a.excludedFolders != b.excludedFolders || a.excludedNames != b.excludedNames
             || a.includeHidden != b.includeHidden || a.respectGitignore != b.respectGitignore
+            || a.cloudFolders != b.cloudFolders
     }
 
     /// The current edits with the indexing settings left as they are in effect.
@@ -56,6 +59,7 @@ final class PreferencesModel: ObservableObject {
         c.excludedNames = applied.excludedNames
         c.includeHidden = applied.includeHidden
         c.respectGitignore = applied.respectGitignore
+        c.cloudFolders = applied.cloudFolders
         return c
     }
 
@@ -88,6 +92,7 @@ final class PreferencesModel: ObservableObject {
         c.excludedNames = applied.excludedNames
         c.includeHidden = applied.includeHidden
         c.respectGitignore = applied.respectGitignore
+        c.cloudFolders = applied.cloudFolders
         config = c
     }
 
@@ -97,10 +102,12 @@ final class PreferencesModel: ObservableObject {
         if indexing {
             c.roots = d.roots; c.excludedFolders = d.excludedFolders; c.excludedNames = d.excludedNames
             c.includeHidden = d.includeHidden; c.respectGitignore = d.respectGitignore
+            c.cloudFolders = d.cloudFolders
         } else {
             c.downrankedFolders = d.downrankedFolders; c.downrankedNames = d.downrankedNames
             c.downrankInRelevance = d.downrankInRelevance; c.downrankInDateSizeSorts = d.downrankInDateSizeSorts
             c.hideDownrankedWhenEmpty = d.hideDownrankedWhenEmpty; c.hideFoldersWhenEmpty = d.hideFoldersWhenEmpty
+            c.cloudIgnoresDownrankedFolders = d.cloudIgnoresDownrankedFolders
         }
         config = c
     }
@@ -160,6 +167,7 @@ private struct IndexingTab: View {
                         help: "Everything inside these folders is indexed, except what is excluded below.",
                         placeholder: "~/path/to/folder",
                         items: $model.config.roots, pickFolders: true)
+                    CloudSection(model: model)
                     StringListEditor(
                         title: "Excluded folders",
                         help: "Never indexed and never searchable. Cloud-drive folders are excluded by default: "
@@ -252,6 +260,10 @@ private struct RankingTab: View {
                                isOn: $model.config.downrankInDateSizeSorts)
                         Text("Off: date and size sorts are strictly by date or size.")
                             .font(.caption).foregroundColor(.secondary)
+                        Toggle("Downranked folders don’t apply inside cloud folders (e.g. ~/Library)",
+                               isOn: $model.config.cloudIgnoresDownrankedFolders)
+                        Text("Cloud drives live under ~/Library; without this, all cloud files would be dimmed.")
+                            .font(.caption).foregroundColor(.secondary)
                         Text("Empty search (recent files list)").font(.headline).padding(.top, 8)
                         Toggle("Hide downranked items", isOn: $model.config.hideDownrankedWhenEmpty)
                         Toggle("Hide folders (folder dates change whenever anything inside changes)",
@@ -290,6 +302,14 @@ private struct GeneralTab: View {
                 }
             }
             Section {
+                HStack {
+                    Text("On battery, apply file changes every")
+                    TextField("", value: $model.config.batteryUpdateSeconds, formatter: Self.intFormatter).frame(width: 44)
+                    Stepper("", value: $model.config.batteryUpdateSeconds, in: 1...120).labelsHidden()
+                    Text("seconds")
+                }
+                Text("Batching changes means fewer wakeups on battery. On power, changes are applied every second.")
+                    .font(.caption).foregroundColor(.secondary)
                 HStack {
                     Text("Maximum results shown:")
                     TextField("", value: $model.config.maxResults, formatter: Self.intFormatter)
@@ -506,5 +526,80 @@ final class HotkeyRecorderButton: NSButton {
 
     private func updateTitle() {
         title = isRecording ? "Press a shortcut…" : HotKey.display(spec)
+    }
+}
+
+/// Cloud folders: list, schedule and status (Indexing tab).
+private struct CloudSection: View {
+    @ObservedObject var model: PreferencesModel
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            StringListEditor(
+                title: "Cloud folders",
+                help: "Google Drive, Dropbox, OneDrive, iCloud Drive and similar. Scanned without downloading "
+                    + "anything: folders whose contents aren’t on this Mac yet are listed but not looked inside. "
+                    + "Changes are watched live; full rescans follow the schedule below.",
+                placeholder: "~/Library/CloudStorage",
+                items: $model.config.cloudFolders, pickFolders: true)
+            HStack {
+                Picker("Rescan:", selection: $model.config.cloudRescanMode) {
+                    Text("Every few hours").tag("interval")
+                    Text("Daily at a set time").tag("daily")
+                    Text("Only when I click Rescan").tag("manual")
+                }
+                .frame(width: 280)
+                if model.config.cloudRescanMode == "interval" {
+                    Stepper("every \(model.config.cloudRescanHours) hour\(model.config.cloudRescanHours == 1 ? "" : "s")",
+                            value: $model.config.cloudRescanHours, in: 1...48)
+                } else if model.config.cloudRescanMode == "daily" {
+                    DatePicker("at", selection: timeBinding, displayedComponents: .hourAndMinute)
+                        .frame(width: 140)
+                }
+            }
+            Toggle("Only rescan when connected to power", isOn: $model.config.cloudRescanOnlyOnPower)
+            Toggle("Deep scan weekly: fetch folder listings that aren’t on this Mac (never file contents; on power only)",
+                   isOn: $model.config.cloudDeepScan)
+            Text(statusLine).font(.caption).foregroundColor(.secondary).fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Button("Rescan Cloud Folders Now") { model.onRescanCloud?(false) }
+                Button("Deep Scan Now") { model.onRescanCloud?(true) }
+                    .help("Fetches missing folder listings from the cloud (never file contents). Can take a while.")
+            }
+            .controlSize(.small)
+            .disabled(model.status.cloudScanning || model.applied.cloudFolders.isEmpty)
+        }
+    }
+
+    private var timeBinding: Binding<Date> {
+        Binding(get: {
+            let parts = model.config.cloudRescanTime.split(separator: ":").compactMap { Int($0) }
+            return Calendar.current.date(bySettingHour: parts.first ?? 3, minute: parts.count > 1 ? parts[1] : 0,
+                                         second: 0, of: Date()) ?? Date()
+        }, set: { d in
+            let c = Calendar.current.dateComponents([.hour, .minute], from: d)
+            model.config.cloudRescanTime = String(format: "%02d:%02d", c.hour ?? 3, c.minute ?? 0)
+        })
+    }
+
+    private var statusLine: String {
+        let s = model.status
+        let f = DateFormatter(); f.dateStyle = .medium; f.timeStyle = .short
+        if s.cloudScanning {
+            let n = NumberFormatter.localizedString(from: NSNumber(value: s.cloudProgress), number: .decimal)
+            return (s.cloudDeep ? "Deep scanning" : "Scanning") + " cloud folders… \(n) items"
+        }
+        var parts: [String] = []
+        if s.cloudItems > 0 {
+            parts.append(NumberFormatter.localizedString(from: NSNumber(value: s.cloudItems), number: .decimal) + " cloud items")
+        }
+        parts.append(s.lastCloudScan.map { "last scanned " + f.string(from: $0) } ?? "not scanned yet")
+        if let next = model.cloudNextRun, model.config.cloudRescanMode != "manual" {
+            parts.append("next ≈ " + f.string(from: next))
+        }
+        if s.cloudSkipped > 0 {
+            parts.append("\(s.cloudSkipped) folders not available offline (use Deep Scan to include them)")
+        }
+        return parts.joined(separator: " · ")
     }
 }

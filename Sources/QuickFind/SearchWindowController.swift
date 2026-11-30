@@ -55,6 +55,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
     private var quickLookActive = false
     private var flashMessage: String?
     private var refreshWork: DispatchWorkItem?
+    private var resultsStale = false
     private var lastAppliedQuery: String?
 
     private var queryText: String { searchField.stringValue.trimmingCharacters(in: .whitespaces) }
@@ -130,8 +131,11 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
 
     /// Re-runs the current search after the index changes (e.g. a file was saved), at most
     /// about once a second, keeping the selection. Skipped for fuzzy queries (fzf is slow).
+    /// Only while the window is focused: otherwise results are marked stale and refreshed when
+    /// it is focused again, so an open window in the background costs no CPU.
     private func scheduleRefresh() {
-        guard refreshWork == nil, window?.isVisible == true else { return }
+        guard NSApp.isActive, window?.isKeyWindow == true else { resultsStale = true; return }
+        guard refreshWork == nil else { return }
         if fuzzy && !queryText.isEmpty { return }
         let work = DispatchWorkItem { [weak self] in
             self?.refreshWork = nil
@@ -266,7 +270,12 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         DispatchQueue.main.asyncAfter(deadline: .now() + (fuzzy ? 0.12 : 0.03), execute: work)
     }
 
+    func windowDidBecomeKey(_ notification: Notification) {
+        if resultsStale { resultsStale = false; runSearch() }
+    }
+
     private func runSearch() {
+        resultsStale = false
         let text = queryText
         store.search(text, fuzzy: fuzzy, sort: sortMode) { [weak self] out in
             self?.apply(out, query: text)

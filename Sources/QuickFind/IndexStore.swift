@@ -14,6 +14,13 @@ final class IndexStore {
         var error: String?
         var revision = 0   // bumped whenever the index content (or its ranking) changes
         var lastFullScan: Date?
+        // Cloud folders
+        var cloudScanning = false
+        var cloudDeep = false
+        var cloudProgress = 0
+        var cloudItems = 0
+        var cloudSkipped = 0       // folders whose listing isn't on this Mac
+        var lastCloudScan: Date?
     }
 
     /// What gets indexed. Changing any indexing setting means creating a new store.
@@ -35,6 +42,13 @@ final class IndexStore {
     private var dirty = false
     private var lastEventId: FSEventStreamEventId = 0
     private var lastFullScan: Date?
+    private var lastCloudScan: Date?
+    private var cloudScanning = false
+    private var changesDuringCloudScan: [FSWatcher.Change] = []
+    private let cloudQueue = DispatchQueue(label: "quickfind.cloud", qos: .background)
+    private let cloudFolders: [String]
+    private var watcherLatency = 1.0
+    private var saveInterval: Double = 120   // at most one cache write per interval while changes keep coming
     private var pendingCrawls = Set<String>()
     private let crawlQueue = DispatchQueue(label: "quickfind.crawl", qos: .utility)
     private var cacheReady = IndexCache.isAvailable
@@ -56,7 +70,8 @@ final class IndexStore {
         self.config = config
         self.live = config
         self.excluder = ExcludeMatcher(config: config)
-        self.index = FileIndex(roots: config.expandedRoots, downrank: DownrankRules(config: config))
+        self.cloudFolders = config.expandedCloudFolders
+        self.index = FileIndex(roots: config.allRoots, downrank: DownrankRules(config: config))
     }
 
     func start() {
@@ -68,11 +83,13 @@ final class IndexStore {
             let t0 = Date()
             var since: FSEventStreamEventId?
             let rules = DownrankRules(config: self.liveConfig)
-            if let (cached, eventId, scanned) = autoreleasepool(invoking: {
+            if let (cached, eventId, scanned, cloudScanned) = autoreleasepool(invoking: {
                 IndexCache.loadWithEventId(config: self.config, downrank: rules) }) {
                 self.index = cached
                 self.lastFullScan = scanned
-                self.updateStatus { $0.lastFullScan = scanned }
+                self.lastCloudScan = cloudScanned
+                let cloudItems = self.cloudFolders.isEmpty ? 0 : self.countUnderCloud(cached)
+                self.updateStatus { $0.lastFullScan = scanned; $0.lastCloudScan = cloudScanned; $0.cloudItems = cloudItems }
                 log.notice("Loaded \(cached.aliveCount) entries from cache in \(Date().timeIntervalSince(t0), format: .fixed(precision: 2))s")
                 self.updateStatus { $0.count = cached.aliveCount; $0.revision += 1 }
                 // Replay changes since the cache was written rather than re-crawling everything.
@@ -81,11 +98,30 @@ final class IndexStore {
                     self.lastEventId = eventId
                 }
             }
-            self.watcher = FSWatcher(roots: self.config.expandedRoots, since: since,
-                                     exclusions: self.excluder.watcherExclusions) { [weak self] batch in
-                self?.queue.async { self?.handle(batch) }
-            }
+            self.startWatcher(since: since)
             if since == nil { self.rescan() }
+        }
+    }
+
+    /// Call on `queue`.
+    private func startWatcher(since: FSEventStreamEventId?) {
+        watcher?.stop()
+        watcher = FSWatcher(roots: config.allRoots, since: since, exclusions: excluder.watcherExclusions,
+                            latency: watcherLatency) { [weak self] batch in
+            self?.queue.async { self?.handle(batch) }
+        }
+    }
+
+    /// On battery, batch file-system changes further apart and write the cache less often.
+    func setOnBattery(_ onBattery: Bool) {
+        queue.async {
+            let latency = onBattery ? Double(max(1, self.liveConfig.batteryUpdateSeconds)) : 1.0
+            self.saveInterval = onBattery ? 600 : 120
+            guard latency != self.watcherLatency, !self.stopped else { return }
+            self.watcherLatency = latency
+            // Restart from the last processed event, so nothing is missed.
+            if self.watcher != nil { self.startWatcher(since: self.lastEventId > 0 ? self.lastEventId : nil) }
+            log.notice("File-change batching: every \(latency, format: .fixed(precision: 0))s")
         }
     }
 
@@ -106,7 +142,8 @@ final class IndexStore {
             saveWork?.cancel()
             dirty = false
             IndexCache.save(paths: index.serialized(), attrs: index.serializedAttrs(),
-                            fingerprint: config.indexFingerprint, eventId: lastEventId, lastFullScan: lastFullScan)
+                            fingerprint: config.indexFingerprint, eventId: lastEventId, lastFullScan: lastFullScan,
+                            lastCloudScan: lastCloudScan)
         }
     }
 
@@ -139,6 +176,7 @@ final class IndexStore {
                     for c in pending { self.apply(c, to: fresh) }
                     // Ranking rules may have changed while crawling.
                     if fresh.downrank.folders != self.index.downrank.folders
+                        || fresh.downrank.exemptFolders != self.index.downrank.exemptFolders
                         || fresh.downrank.itemPatterns.map(\.text) != self.index.downrank.itemPatterns.map(\.text)
                         || fresh.downrank.contentsPatterns.map(\.text) != self.index.downrank.contentsPatterns.map(\.text) {
                         fresh.applyDownrank(self.index.downrank)
@@ -146,9 +184,16 @@ final class IndexStore {
                     self.index = fresh
                     self.lastFullScan = Date()
                     let scanned = self.lastFullScan
+                    if !self.cloudFolders.isEmpty { self.lastCloudScan = scanned }
+                    let cloudItems = self.cloudFolders.isEmpty ? 0 : self.countUnderCloud(fresh)
                     log.notice("Rescan: \(fresh.aliveCount) entries in \(Date().timeIntervalSince(t0), format: .fixed(precision: 1))s")
-                    self.updateStatus { $0.indexing = false; $0.count = fresh.aliveCount; $0.revision += 1; $0.lastFullScan = scanned }
-                    self.saveCache(after: 0)
+                    self.updateStatus {
+                        $0.indexing = false; $0.count = fresh.aliveCount; $0.revision += 1; $0.lastFullScan = scanned
+                        if !self.cloudFolders.isEmpty {
+                            $0.lastCloudScan = scanned; $0.cloudSkipped = fresh.cloudSkipped; $0.cloudItems = cloudItems
+                        }
+                    }
+                    self.saveCache(immediately: true)
                 }
             }
         }
@@ -167,18 +212,37 @@ final class IndexStore {
         var changed = false
         for c in batch.changes where seen.insert(c.path).inserted || c.rescanSubtree {
             if rescanning { changesDuringRescan.append(c) }
+            if cloudScanning && isCloud(c.path) { changesDuringCloudScan.append(c) }
             changed = apply(c, to: index) || changed
         }
         if changed {
             dirty = true
             updateStatus { $0.count = self.index.aliveCount; $0.revision += 1 }
-            saveCache(after: 20)
+            saveCache()
         }
+    }
+
+    private func isCloud(_ path: String) -> Bool {
+        cloudFolders.contains { Config.isUnder(path, $0) }
+    }
+
+    private func countUnderCloud(_ idx: FileIndex) -> Int {
+        var n = 0
+        for f in cloudFolders {
+            guard let d = idx.dirLookup[f] else { continue }
+            n += idx.countDescendants(of: Int(d))
+        }
+        return n
     }
 
     @discardableResult
     private func apply(_ c: FSWatcher.Change, to idx: FileIndex) -> Bool {
         let path = c.path
+        if cloudFolders.contains(path) {
+            // Lost events at a cloud folder: re-crawl just the cloud folders (no downloads).
+            if c.rescanSubtree { rescanCloud(deep: false) }
+            if !config.expandedRoots.contains(where: { Config.isUnder(path, $0) }) { return false }
+        }
         if config.expandedRoots.contains(path) {
             if c.rescanSubtree { rescan() }
             return false
@@ -211,7 +275,7 @@ final class IndexStore {
                 buf.withUnsafeBufferPointer { _ = self.index.bulkAdd($0) }
                 self.dirty = true
                 self.updateStatus { $0.count = self.index.aliveCount; $0.revision += 1 }
-                self.saveCache(after: 20)
+                self.saveCache()
             }
         }
     }
@@ -219,6 +283,10 @@ final class IndexStore {
     /// fd's anchored excludes (e.g. "Library/Caches") are relative to the search root, so
     /// subtree crawl output is filtered through the excluder. Thread-safe (no index access).
     private func crawlFiltered(_ path: String) -> [UInt8] {
+        // Inside a cloud folder, never use fd: CloudCrawler doesn't trigger downloads.
+        if isCloud(path) {
+            return CloudCrawler.crawl(folders: [path], excluder: excluder, cancelled: { self.stopped }).buffer
+        }
         let tmp = FileIndex(roots: [path])   // only used to collect paths; ranking comes from the main index
         Indexer.crawl(root: path, config: config, into: tmp, cancelled: { self.stopped })
         var buf: [UInt8] = []
@@ -238,23 +306,86 @@ final class IndexStore {
         return buf
     }
 
-    private func saveCache(after seconds: Double) {
-        saveWork?.cancel()
+    /// Writes the cache in the background. Throttled, not debounced: during constant file
+    /// churn it still writes at most once per `saveInterval` (2 min on power, 10 on battery)
+    /// instead of never. FSEvents replay covers anything newer after a restart.
+    private func saveCache(immediately: Bool = false) {
+        if immediately { saveWork?.cancel(); saveWork = nil }
+        guard saveWork == nil else { return }
         let work = DispatchWorkItem { [weak self] in
             guard let self, !self.stopped else { return }
+            self.saveWork = nil
             self.dirty = false
             let data = self.index.serialized()
             let attrs = self.index.serializedAttrs()
             let fp = self.config.indexFingerprint
             let eventId = self.lastEventId
             let scanned = self.lastFullScan
+            let cloud = self.lastCloudScan
             DispatchQueue.global(qos: .utility).async {
-                IndexCache.save(paths: data, attrs: attrs, fingerprint: fp, eventId: eventId, lastFullScan: scanned)
+                IndexCache.save(paths: data, attrs: attrs, fingerprint: fp, eventId: eventId,
+                                lastFullScan: scanned, lastCloudScan: cloud)
                 self.queue.async { self.cacheReady = true }
             }
         }
         saveWork = work
-        queue.asyncAfter(deadline: .now() + seconds, execute: work)
+        queue.asyncAfter(deadline: .now() + (immediately ? 0 : saveInterval), execute: work)
+    }
+
+    // MARK: - Cloud folders
+
+    /// Re-crawls only the cloud folders, without downloading anything (or, for a deep scan,
+    /// fetching missing folder listings at a limited rate). `shouldStop` lets the system
+    /// scheduler interrupt it; `completion(true)` means it finished. Runs at background priority.
+    func rescanCloud(deep: Bool, shouldStop: @escaping () -> Bool = { false },
+                     completion: ((Bool) -> Void)? = nil) {
+        queue.async {
+            guard !self.cloudFolders.isEmpty, !self.cloudScanning, !self.rescanning, !self.stopped else {
+                completion?(self.cloudFolders.isEmpty)
+                return
+            }
+            self.cloudScanning = true
+            self.changesDuringCloudScan = []
+            self.updateStatus { $0.cloudScanning = true; $0.cloudDeep = deep; $0.cloudProgress = 0 }
+            let folders = self.cloudFolders
+            let excluder = self.excluder
+            self.cloudQueue.async {
+                let t0 = Date()
+                let r = CloudCrawler.crawl(folders: folders, excluder: excluder, deep: deep,
+                                           cancelled: { self.stopped || shouldStop() },
+                                           progress: { n in self.updateStatus { $0.cloudProgress = n } })
+                self.queue.async {
+                    self.cloudScanning = false
+                    guard !r.cancelled, !self.stopped else {
+                        self.updateStatus { $0.cloudScanning = false }
+                        log.notice("Cloud scan interrupted; will retry")
+                        completion?(false)
+                        return
+                    }
+                    for f in folders { self.index.clearContents(of: f) }
+                    r.buffer.withUnsafeBufferPointer { _ = self.index.bulkAdd($0) }
+                    // Changes that arrived while crawling.
+                    let pending = self.changesDuringCloudScan
+                    self.changesDuringCloudScan = []
+                    for c in pending { self.apply(c, to: self.index) }
+                    self.index.cloudSkipped = r.skippedDataless
+                    self.lastCloudScan = Date()
+                    self.dirty = true
+                    let scanned = self.lastCloudScan
+                    log.notice("""
+                        Cloud scan\(deep ? " (deep)" : ""): \(r.entries) items, \(r.skippedDataless) folders not \
+                        available offline, \(r.fetchedListings) listings fetched, \
+                        \(Date().timeIntervalSince(t0), format: .fixed(precision: 1))s
+                        """)
+                    self.updateStatus {
+                        $0.cloudScanning = false; $0.count = self.index.aliveCount; $0.revision += 1
+                        $0.lastCloudScan = scanned; $0.cloudItems = r.entries; $0.cloudSkipped = r.skippedDataless
+                    }
+                    self.saveCache(immediately: true)
+                    completion?(true)
+                }
+            }
+        }
     }
 
     // MARK: - Live settings
@@ -268,6 +399,7 @@ final class IndexStore {
         liveLock.unlock()
         let rulesChanged = old.downrankedFolders != newConfig.downrankedFolders
             || old.downrankedNames != newConfig.downrankedNames
+            || old.cloudIgnoresDownrankedFolders != newConfig.cloudIgnoresDownrankedFolders
         queue.async {
             if rulesChanged {
                 let t0 = Date()

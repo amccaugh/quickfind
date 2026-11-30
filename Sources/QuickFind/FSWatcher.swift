@@ -21,7 +21,9 @@ final class FSWatcher {
 
     /// `since`: replay events after this ID (from a previous run), or nil for "from now".
     /// `exclusions`: up to 8 absolute folders whose events FSEvents should not deliver at all.
-    init(roots: [String], since: FSEventStreamEventId?, exclusions: [String], handler: @escaping (Batch) -> Void) {
+    /// `latency`: seconds FSEvents waits to batch changes (longer = fewer wakeups).
+    init(roots: [String], since: FSEventStreamEventId?, exclusions: [String], latency: Double = 1.0,
+         handler: @escaping (Batch) -> Void) {
         self.handler = handler
         guard !roots.isEmpty else { return }
         var ctx = FSEventStreamContext(version: 0, info: Unmanaged.passUnretained(self).toOpaque(),
@@ -53,7 +55,7 @@ final class FSWatcher {
             watcher.handler(batch)
         }
         let start = since ?? FSEventStreamEventId(kFSEventStreamEventIdSinceNow)
-        stream = FSEventStreamCreate(kCFAllocatorDefault, callback, &ctx, roots as CFArray, start, 1.0, flags)
+        stream = FSEventStreamCreate(kCFAllocatorDefault, callback, &ctx, roots as CFArray, start, latency, flags)
         if let stream {
             if !exclusions.isEmpty {
                 FSEventStreamSetExclusionPaths(stream, Array(exclusions.prefix(8)) as CFArray)

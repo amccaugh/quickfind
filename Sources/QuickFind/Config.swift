@@ -25,6 +25,25 @@ struct Config: Codable, Equatable {
     var hideDownrankedWhenEmpty: Bool
     var hideFoldersWhenEmpty: Bool
 
+    // Cloud folders: indexed without ever downloading anything, rescanned on a schedule
+    // and watched for changes in between.
+    var cloudFolders: [String] = Config.defaultCloudFolders
+    /// "interval", "daily" or "manual"
+    var cloudRescanMode: String = "interval"
+    var cloudRescanHours: Int = 6
+    /// "HH:MM", used in daily mode
+    var cloudRescanTime: String = "03:00"
+    var cloudRescanOnlyOnPower: Bool = true
+    /// Weekly, on power only: fetch folder listings that aren't on this Mac (never file contents).
+    var cloudDeepScan: Bool = false
+    /// Downranked *folders* (e.g. ~/Library) don't apply inside cloud folders.
+    var cloudIgnoresDownrankedFolders: Bool = true
+
+    /// On battery, file-system changes are applied in batches this many seconds apart.
+    var batteryUpdateSeconds: Int = 10
+
+    static let defaultCloudFolders = ["~/Library/CloudStorage", "~/Library/Mobile Documents"]
+
     // General
     var hotkey: String
     var maxResults: Int
@@ -60,6 +79,8 @@ struct Config: Codable, Equatable {
         case downrankedFolders, downrankedNames, downrankInRelevance, downrankInDateSizeSorts
         case hideDownrankedWhenEmpty, hideFoldersWhenEmpty
         case hotkey, maxResults, fdPath, fzfPath
+        case cloudFolders, cloudRescanMode, cloudRescanHours, cloudRescanTime, cloudRescanOnlyOnPower
+        case cloudDeepScan, cloudIgnoresDownrankedFolders, batteryUpdateSeconds
         // Legacy keys, read for migration only.
         case excludes, recentFilesOnly
     }
@@ -114,6 +135,21 @@ struct Config: Codable, Equatable {
         maxResults = try c.decodeIfPresent(Int.self, forKey: .maxResults) ?? d.maxResults
         fdPath = try c.decodeIfPresent(String.self, forKey: .fdPath)
         fzfPath = try c.decodeIfPresent(String.self, forKey: .fzfPath)
+        if let cloud = try c.decodeIfPresent([String].self, forKey: .cloudFolders) {
+            cloudFolders = cloud
+        } else {
+            // Before cloud support, cloud drives were simply excluded; index them again now.
+            let old = Set(Config.defaultCloudFolders.map(Config.canonicalPath))
+            excludedFolders.removeAll { old.contains(Config.canonicalPath($0)) }
+            cloudFolders = Config.defaultCloudFolders
+        }
+        cloudRescanMode = try c.decodeIfPresent(String.self, forKey: .cloudRescanMode) ?? "interval"
+        cloudRescanHours = max(1, try c.decodeIfPresent(Int.self, forKey: .cloudRescanHours) ?? 6)
+        cloudRescanTime = try c.decodeIfPresent(String.self, forKey: .cloudRescanTime) ?? "03:00"
+        cloudRescanOnlyOnPower = try c.decodeIfPresent(Bool.self, forKey: .cloudRescanOnlyOnPower) ?? true
+        cloudDeepScan = try c.decodeIfPresent(Bool.self, forKey: .cloudDeepScan) ?? false
+        cloudIgnoresDownrankedFolders = try c.decodeIfPresent(Bool.self, forKey: .cloudIgnoresDownrankedFolders) ?? true
+        batteryUpdateSeconds = max(1, try c.decodeIfPresent(Int.self, forKey: .batteryUpdateSeconds) ?? 10)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -133,6 +169,14 @@ struct Config: Codable, Equatable {
         try c.encode(maxResults, forKey: .maxResults)
         try c.encodeIfPresent(fdPath, forKey: .fdPath)
         try c.encodeIfPresent(fzfPath, forKey: .fzfPath)
+        try c.encode(cloudFolders, forKey: .cloudFolders)
+        try c.encode(cloudRescanMode, forKey: .cloudRescanMode)
+        try c.encode(cloudRescanHours, forKey: .cloudRescanHours)
+        try c.encode(cloudRescanTime, forKey: .cloudRescanTime)
+        try c.encode(cloudRescanOnlyOnPower, forKey: .cloudRescanOnlyOnPower)
+        try c.encode(cloudDeepScan, forKey: .cloudDeepScan)
+        try c.encode(cloudIgnoresDownrankedFolders, forKey: .cloudIgnoresDownrankedFolders)
+        try c.encode(batteryUpdateSeconds, forKey: .batteryUpdateSeconds)
     }
 
     static var directory: URL {
@@ -200,7 +244,31 @@ struct Config: Codable, Equatable {
     /// Identity of what gets indexed; the on-disk cache is only reused if this matches.
     var indexFingerprint: String {
         [expandedRoots.joined(separator: "|"), expandedExcludedFolders.joined(separator: "|"),
-         excludedNames.joined(separator: "|"), "\(includeHidden)", "\(respectGitignore)"].joined(separator: "#")
+         excludedNames.joined(separator: "|"), "\(includeHidden)", "\(respectGitignore)",
+         expandedCloudFolders.joined(separator: "|")].joined(separator: "#")
+    }
+
+    /// Cloud folders that exist, canonical, de-duplicated, and not nested in each other.
+    var expandedCloudFolders: [String] {
+        var seen = Set<String>(), out: [String] = []
+        for raw in cloudFolders where !raw.trimmingCharacters(in: .whitespaces).isEmpty {
+            let p = Config.canonicalPath(raw)
+            var isDir: ObjCBool = false
+            guard FileManager.default.fileExists(atPath: p, isDirectory: &isDir), isDir.boolValue else { continue }
+            if seen.insert(p).inserted { out.append(p) }
+        }
+        return out.filter { r in !out.contains { o in o != r && r.hasPrefix(o + "/") } }
+    }
+
+    /// Everything that is indexed: the scanned folders plus cloud folders outside them.
+    var allRoots: [String] {
+        let roots = expandedRoots
+        let extra = expandedCloudFolders.filter { c in !roots.contains { $0 == "/" || c == $0 || c.hasPrefix($0 + "/") } }
+        return roots + extra
+    }
+
+    static func isUnder(_ path: String, _ folder: String) -> Bool {
+        path == folder || path.hasPrefix(folder + "/")
     }
 
     var expandedExcludedFolders: [String] {
@@ -217,7 +285,7 @@ struct ExcludeMatcher {
     let includeHidden: Bool
 
     init(config: Config) {
-        roots = config.expandedRoots
+        roots = config.allRoots
         folders = config.expandedExcludedFolders
         names = config.excludedNames.compactMap(NamePattern.init)
         includeHidden = config.includeHidden
@@ -300,11 +368,20 @@ struct DownrankRules {
     let folders: [String]              // canonical absolute paths
     let itemPatterns: [NamePattern]    // the matching item and everything inside it
     let contentsPatterns: [NamePattern] // trailing "/": only what's inside the matching folder
+    /// Downranked *folders* don't apply under these (cloud folders, if that option is on).
+    let exemptFolders: [String]
 
-    static let none = DownrankRules(folders: [], itemPatterns: [], contentsPatterns: [])
+    static let none = DownrankRules(folders: [], itemPatterns: [], contentsPatterns: [], exemptFolders: [])
 
-    init(folders: [String], itemPatterns: [NamePattern], contentsPatterns: [NamePattern]) {
+    init(folders: [String], itemPatterns: [NamePattern], contentsPatterns: [NamePattern], exemptFolders: [String] = []) {
         self.folders = folders; self.itemPatterns = itemPatterns; self.contentsPatterns = contentsPatterns
+        self.exemptFolders = exemptFolders
+    }
+
+    /// Whether a downranked-folder rule applies to `path` (not exempt).
+    private func folderRuleApplies(_ path: String) -> String? {
+        if exemptFolders.contains(where: { Config.isUnder(path, $0) }) { return nil }
+        return folders.first { $0 == "/" || Config.isUnder(path, $0) }
     }
 
     init(config: Config) {
@@ -321,12 +398,13 @@ struct DownrankRules {
         }
         itemPatterns = items
         contentsPatterns = contents
+        exemptFolders = config.cloudIgnoresDownrankedFolders ? config.expandedCloudFolders : []
     }
 
     /// Whether everything inside this folder is downranked. `path` is the folder's real
     /// path ("" for "/"); `lowerPath` is its lowercased form.
     func contentsDownranked(path: String, lowerPath: String) -> Bool {
-        for f in folders where path == f || path.hasPrefix(f + "/") || f == "/" { return true }
+        if folderRuleApplies(path) != nil { return true }
         if itemPatterns.isEmpty && contentsPatterns.isEmpty { return false }
         for c in lowerPath.split(separator: "/", omittingEmptySubsequences: true) {
             let s = String(c)
@@ -338,7 +416,7 @@ struct DownrankRules {
 
     /// Why a path is downranked, for tooltips. nil if it isn't.
     func reason(for path: String, isDir: Bool) -> String? {
-        for f in folders where path == f || path.hasPrefix(f + "/") {
+        if let f = folderRuleApplies(path) {
             return "inside " + (f as NSString).abbreviatingWithTildeInPath
         }
         let comps = path.split(separator: "/", omittingEmptySubsequences: true).map { $0.lowercased() }
