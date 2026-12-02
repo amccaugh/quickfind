@@ -97,6 +97,7 @@ final class Generation {
 ///   ext:pdf;docx   extension filter
 ///   file: folder:  only files / only folders
 ///   "two words"    quotes keep spaces inside a token
+/// With `matchPath` (⌘P), every term is matched against the full path.
 struct ParsedQuery {
     var buffer: [UInt8] = []
     var namePos: [(Int, Int)] = []
@@ -111,7 +112,7 @@ struct ParsedQuery {
         namePos.isEmpty && nameNeg.isEmpty && pathPos.isEmpty && pathNeg.isEmpty && exts.isEmpty && typeFilter == 0
     }
 
-    init(_ text: String) {
+    init(_ text: String, matchPath: Bool = false) {
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         for raw in ParsedQuery.tokenize(text) {
             var tok = raw
@@ -128,12 +129,15 @@ struct ParsedQuery {
             if tok.hasPrefix("!") { negate = true; tok.removeFirst() }
             if tok.isEmpty { continue }
             if tok.hasPrefix("~") { tok = home + tok.dropFirst() }
-            let isPath = tok.contains("/")
+            let isPath = matchPath || tok.contains("/")
             let r = add(FileIndex.normalizeForMatch(tok))
             switch (isPath, negate) {
             case (false, false): namePos.append(r); if rankToken == nil { rankToken = r }
             case (false, true): nameNeg.append(r)
-            case (true, false): pathPos.append(r)
+            case (true, false):
+                pathPos.append(r)
+                // Name matches still rank first in path mode.
+                if rankToken == nil && !tok.contains("/") { rankToken = r }
             case (true, true): pathNeg.append(r)
             }
         }
@@ -344,7 +348,7 @@ final class FzfRunner {
     }
 
     /// Blocking. Returns nil if cancelled or fzf could not be run.
-    func run(query: String, fzfPath: String, input: URL, limit: Int,
+    func run(query: String, matchPath: Bool = false, fzfPath: String, input: URL, limit: Int,
              isCancelled: @escaping () -> Bool) -> (results: [SearchResult], truncated: Bool)? {
         cancel()
         guard let inHandle = try? FileHandle(forReadingFrom: input) else { return nil }
@@ -352,9 +356,9 @@ final class FzfRunner {
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: fzfPath)
         // Match on the last two path components (≈ parent/filename) for Everything-like
-        // results; queries containing "/" match against the whole path instead.
+        // results; path mode and queries containing "/" match against the whole path instead.
         var args = ["--filter", query, "--read0", "--print0", "--scheme=path"]
-        if !query.contains("/") { args += ["--delimiter", "/", "--nth", "-2.."] }
+        if !matchPath && !query.contains("/") { args += ["--delimiter", "/", "--nth", "-2.."] }
         proc.arguments = args
         proc.standardInput = inHandle
         let pipe = Pipe()

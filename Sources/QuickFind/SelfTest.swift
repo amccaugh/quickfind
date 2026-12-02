@@ -111,6 +111,13 @@ enum SelfTest {
         expect("initial/ deep", contains: "deep", store)
         expect(".git", lacks: ".git", store)
         expect("!alpha report", lacks: "alpha_report.pdf", store)
+        // Path mode (⌘P): plain terms match the full path.
+        report(search("initial deep", store).isEmpty, "'initial deep' (name mode) finds nothing")
+        report(search("initial deep", store, matchPath: true).contains { $0.hasSuffix("/deep") },
+               "path mode: 'initial deep' finds deep")
+        expect("alpha !deep", contains: "alpha_report.pdf", store)
+        report(!search("alpha !deep", store, matchPath: true).contains { $0.hasSuffix("/alpha_report.pdf") },
+               "path mode: 'alpha !deep' excludes files inside deep/")
         expect("hidden_by_folder", lacks: "hidden_by_folder.txt", store)
 
         // Cloud folder: skipped by fd, crawled by CloudCrawler with the same rules.
@@ -309,9 +316,10 @@ enum SelfTest {
         if !cond() { print("FAIL timeout waiting for \(what)"); failures += 1 }
     }
 
-    static func search(_ q: String, _ store: IndexStore, fuzzy: Bool = false, sort: SortMode = .relevance) -> [String] {
+    static func search(_ q: String, _ store: IndexStore, fuzzy: Bool = false, matchPath: Bool = false,
+                       sort: SortMode = .relevance) -> [String] {
         var out: [String]?
-        store.search(q, fuzzy: fuzzy, sort: sort) { out = $0.results.map(\.path) }
+        store.search(q, fuzzy: fuzzy, matchPath: matchPath, sort: sort) { out = $0.results.map(\.path) }
         let end = Date().addingTimeInterval(10)
         while out == nil && Date() < end { spin(0.02) }
         return out ?? []

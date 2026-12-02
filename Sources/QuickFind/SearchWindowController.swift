@@ -46,6 +46,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
     private let searchField = NSSearchField()
     private let modeControl = NSSegmentedControl(labels: ["Substring", "Fuzzy (fzf)"], trackingMode: .selectOne,
                                                  target: nil, action: nil)
+    private let pathButton = NSButton(title: "Path (⌘P)", target: nil, action: nil)
     private let table = ResultsTableView()
     private let statusLabel = NSTextField(labelWithString: "")
     private var results: [SearchResult] = []
@@ -73,6 +74,12 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
     private var fuzzy: Bool {
         get { UserDefaults.standard.bool(forKey: "fuzzyMode") }
         set { UserDefaults.standard.set(newValue, forKey: "fuzzyMode") }
+    }
+
+    /// ⌘P: match every term against the full path, not just the name.
+    private var pathMode: Bool {
+        get { UserDefaults.standard.bool(forKey: "pathMode") }
+        set { UserDefaults.standard.set(newValue, forKey: "pathMode") }
     }
 
     private let iconCache = NSCache<NSString, NSImage>()
@@ -156,7 +163,6 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         panel.contentView = bg
 
         searchField.font = .systemFont(ofSize: 20)
-        searchField.placeholderString = "Search files…   (ext:pdf  file:  folder:  !exclude  path/part)"
         searchField.delegate = self
         searchField.focusRingType = .none
         searchField.sendsSearchStringImmediately = true
@@ -167,6 +173,14 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         modeControl.action = #selector(modeChanged)
         modeControl.toolTip = "⌘F toggles between substring (Everything-style) and fuzzy (fzf) matching"
         modeControl.controlSize = .small
+
+        pathButton.setButtonType(.pushOnPushOff)
+        pathButton.bezelStyle = .rounded
+        pathButton.controlSize = .small
+        pathButton.target = self
+        pathButton.action = #selector(pathButtonClicked)
+        pathButton.toolTip = "⌘P toggles matching against the full path instead of just the file name"
+        updatePathControls()
 
         let columns: [(String, String, CGFloat)] = [
             ("name", "Name", 300), ("folder", "Folder", 380), ("size", "Size", 80), ("modified", "Date Modified", 130),
@@ -210,20 +224,22 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         statusLabel.textColor = .secondaryLabelColor
         statusLabel.lineBreakMode = .byTruncatingTail
 
-        let hint = NSTextField(labelWithString: "↩ open   ⌘↩ show in Finder   ⌥↩ Terminal   ⌘C copy   ⌥⌘C copy path   ⌘Y preview   ⌘F mode")
+        let hint = NSTextField(labelWithString: "↩ open   ⌘↩ show in Finder   ⌥↩ Terminal   ⌘C copy   ⌥⌘C copy path   ⌘Y preview   ⌘F mode   ⌘P path")
         hint.font = .systemFont(ofSize: 11)
         hint.textColor = .tertiaryLabelColor
         hint.alignment = .right
         hint.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
 
-        for v in [searchField, modeControl, scroll, statusLabel, hint] as [NSView] {
+        for v in [searchField, pathButton, modeControl, scroll, statusLabel, hint] as [NSView] {
             v.translatesAutoresizingMaskIntoConstraints = false
             bg.addSubview(v)
         }
         NSLayoutConstraint.activate([
             searchField.topAnchor.constraint(equalTo: bg.topAnchor, constant: 30),
             searchField.leadingAnchor.constraint(equalTo: bg.leadingAnchor, constant: 14),
-            searchField.trailingAnchor.constraint(equalTo: modeControl.leadingAnchor, constant: -10),
+            searchField.trailingAnchor.constraint(equalTo: pathButton.leadingAnchor, constant: -10),
+            pathButton.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
+            pathButton.trailingAnchor.constraint(equalTo: modeControl.leadingAnchor, constant: -6),
             searchField.heightAnchor.constraint(equalToConstant: 34),
             modeControl.centerYAnchor.constraint(equalTo: searchField.centerYAnchor),
             modeControl.trailingAnchor.constraint(equalTo: bg.trailingAnchor, constant: -14),
@@ -288,7 +304,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
     private func runSearch() {
         resultsStale = false
         let text = queryText
-        store.search(text, fuzzy: fuzzy, sort: sortMode) { [weak self] out in
+        store.search(text, fuzzy: fuzzy, matchPath: pathMode, sort: sortMode) { [weak self] out in
             self?.apply(out, query: text)
         }
     }
@@ -334,6 +350,33 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         modeChanged()
     }
 
+    @objc private func pathButtonClicked() {
+        pathMode = pathButton.state == .on
+        pathModeChanged()
+    }
+
+    func togglePathMode() {
+        pathMode.toggle()
+        pathModeChanged()
+    }
+
+    private func pathModeChanged() {
+        updatePathControls()
+        lastAppliedQuery = nil   // different matches: start at the top
+        runSearch()
+        updateStatusLabel()
+    }
+
+    /// The Path button is filled with the accent color while path mode is on.
+    private func updatePathControls() {
+        pathButton.state = pathMode ? .on : .off
+        pathButton.bezelColor = pathMode ? .controlAccentColor : nil
+        pathButton.contentTintColor = pathMode ? .white : nil
+        searchField.placeholderString = pathMode
+            ? "Search full paths…   (ext:pdf  file:  folder:  !exclude)"
+            : "Search files…   (ext:pdf  file:  folder:  !exclude  path/part)"
+    }
+
     private func updateStatusLabel() {
         var parts: [String] = []
         if let err = storeStatus.error {
@@ -367,7 +410,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
             let p = NumberFormatter.localizedString(from: NSNumber(value: storeStatus.progress), number: .decimal)
             parts.append("rescanning… \(p)")
         }
-        parts.append(fuzzy ? "fuzzy" : "substring")
+        parts.append((fuzzy ? "fuzzy" : "substring") + (pathMode ? ", full path" : ""))
         statusLabel.stringValue = parts.joined(separator: "  ·  ")
     }
 
@@ -415,6 +458,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         case ([.command], "r"): perform(Actions.reveal, hideAfter: false)
         case ([.command], "y"): toggleQuickLook()
         case ([.command], "f"): toggleMode()
+        case ([.command], "p"): togglePathMode()
         case ([.command], "0"): clearSort()
         case ([.command], "w"): hide()
         case ([.command], "l"):

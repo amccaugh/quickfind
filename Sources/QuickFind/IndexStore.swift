@@ -451,7 +451,8 @@ final class IndexStore {
     /// Runs a search; `completion` is called on the main queue only if no newer search started.
     /// An empty query lists recently modified files (or everything in `sort` order).
     /// Fuzzy results come back in fzf's order; the caller re-sorts them if needed.
-    func search(_ text: String, fuzzy: Bool, sort: SortMode = .relevance,
+    /// `matchPath` matches every term against the full path instead of the name.
+    func search(_ text: String, fuzzy: Bool, matchPath: Bool = false, sort: SortMode = .relevance,
                 completion: @escaping (SearchOutput) -> Void) {
         let gen = generation.next()
         let isCancelled = { [generation] in generation.current != gen }
@@ -473,7 +474,7 @@ final class IndexStore {
             }
             DispatchQueue.global(qos: .userInitiated).async {
                 guard IndexCache.isAvailable else { return }
-                guard let r = self.fzf.run(query: trimmed, fzfPath: fzfPath, input: IndexCache.pathsURL,
+                guard let r = self.fzf.run(query: trimmed, matchPath: matchPath, fzfPath: fzfPath, input: IndexCache.pathsURL,
                                            limit: limit, isCancelled: isCancelled) else { return }
                 for res in r.results { res.downranked = rules.reason(for: res.path, isDir: res.isDir) != nil }
                 let ms = elapsed()
@@ -485,7 +486,7 @@ final class IndexStore {
             fzf.cancel()
             queue.async {
                 if isCancelled() { return }
-                let q = ParsedQuery(trimmed)
+                let q = ParsedQuery(trimmed, matchPath: matchPath)
                 guard let r = self.index.search(q, sort: sort, options: options,
                                                 limit: limit, isCancelled: isCancelled) else { return }
                 let results = r.indices.map { self.index.makeResult($0) }

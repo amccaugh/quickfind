@@ -56,6 +56,7 @@ The default hotkey is **⌃⌥Space** (Control-Option-Space), and you can change
 | ⌥⇧⌘C | Copy the containing folder's path (quoted the same way) |
 | ⌘Y (or Space in the list) | Quick Look |
 | ⌘F | Switch between substring and fuzzy mode |
+| ⌘P | Match against the full path instead of just the name (also the **Path (⌘P)** button) |
 | ⌘0 | Back to relevance order |
 | ⌘, | Preferences |
 | Esc / ⌘W | Hide |
@@ -86,6 +87,8 @@ Matching is case-insensitive, and accented characters match regardless of Unicod
 | `ext:pdf;docx` | Only these extensions |
 | `file:` / `folder:` | Only files / only folders |
 | `"two words"` | A quoted phrase, matched as one term |
+
+**Path mode** (⌘P, or the **Path (⌘P)** button, which is highlighted while it's on) matches every term against the full path, so `projects pdf` finds PDFs anywhere under a `projects` folder and `!archive` leaves out anything with `archive` in its path. Files whose own name matches still rank first. In fuzzy mode, fzf matches the whole path.
 
 **Fuzzy mode** (⌘F) runs your query through `fzf --filter` and uses [fzf's query syntax](https://github.com/junegunn/fzf#search-syntax). It matches against the last two path components, or against the whole path if your query contains `/`.
 
