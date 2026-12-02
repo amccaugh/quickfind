@@ -193,8 +193,11 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
         table.setDraggingSourceOperationMask([.copy, .link], forLocal: false)
         table.autosaveName = "QuickFindColumns"
         table.autosaveTableColumns = true
-        if let key = UserDefaults.standard.string(forKey: "sortKey") {
-            table.sortDescriptors = [NSSortDescriptor(key: key, ascending: UserDefaults.standard.bool(forKey: "sortAscending"))]
+        // Default: newest first. "relevance" records an explicit ⌘0 so it survives relaunch.
+        let key = UserDefaults.standard.string(forKey: "sortKey") ?? "modified"
+        if key != "relevance" {
+            let ascending = UserDefaults.standard.object(forKey: "sortAscending") as? Bool ?? false
+            table.sortDescriptors = [NSSortDescriptor(key: key, ascending: ascending)]
         }
 
         let scroll = NSScrollView()
@@ -597,7 +600,7 @@ final class SearchWindowController: NSWindowController, NSWindowDelegate, NSSear
 
     func tableView(_ tableView: NSTableView, sortDescriptorsDidChange oldDescriptors: [NSSortDescriptor]) {
         let sd = tableView.sortDescriptors.first
-        UserDefaults.standard.set(sd?.key, forKey: "sortKey")
+        UserDefaults.standard.set(sd?.key ?? "relevance", forKey: "sortKey")
         UserDefaults.standard.set(sd?.ascending ?? true, forKey: "sortAscending")
         if let sd, fuzzy && !queryText.isEmpty {
             // Don't re-run fzf just to reorder.

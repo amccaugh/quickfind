@@ -64,7 +64,7 @@ You can drag rows into other apps. Right-click a row for more actions.
 
 ### Sorting
 
-Click a column header to sort, and the choice is remembered.
+Results start sorted by **Date Modified**, newest first. Click a column header to sort, and the choice is remembered.
 - **Date Modified** and **Size** sort the *entire* set of matches, so an empty search sorted by size lists your largest files. Their first click sorts newest or largest first.
 - **Name** and **Folder** reorder the results currently shown.
 - ⌘0 returns to relevance order:
